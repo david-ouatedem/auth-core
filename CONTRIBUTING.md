@@ -7,7 +7,7 @@ Thanks for your interest in contributing to AuthCore! This guide will help you g
 ### Prerequisites
 
 - Node.js >= 18
-- pnpm >= 11
+- pnpm >= 10
 - Docker (for integration tests)
 
 ### Fork the repository
@@ -178,7 +178,7 @@ The workflow uses GitHub OIDC for [npm provenance](https://docs.npmjs.com/genera
 
 ## Adding a New Database Adapter
 
-Create a new package in `packages/` and implement the `DatabaseAdapter` interface from `@authcore/core`:
+Create a new package in `packages/` and implement the `DatabaseAdapter` interface from `@authcore/types`:
 
 ```ts
 import type { DatabaseAdapter } from '@authcore/types'
@@ -201,7 +201,7 @@ See `packages/prisma-adapter` for a reference implementation.
 
 ## Adding a New Email Adapter
 
-Implement the `EmailAdapter` interface from `@authcore/core`:
+Implement the `EmailAdapter` interface from `@authcore/types`:
 
 ```ts
 import type { EmailAdapter } from '@authcore/types'
