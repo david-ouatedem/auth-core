@@ -31,7 +31,8 @@ interface ModuleOptions {
   baseUrl?: string
   /**
    * Where to redirect the user after a successful OAuth callback in cookie mode.
-   * Default: '/'. Ignored when `useCookies` is false (the response is JSON).
+   * Default: '/'. In api mode + this set, the server redirects to that URL
+   * with `#token=…&refreshToken=…`.
    */
   oauthSuccessRedirect?: string
   /**

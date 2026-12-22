@@ -139,6 +139,8 @@ Additional options:
 |--------|------|---------|-------------|
 | `baseUrl` | `string` | `''` | Base URL for building email links |
 | `useCookies` | `boolean` | `false` | Set/clear an httpOnly cookie on register/login/logout/accept-invitation instead of returning the token in the body |
+| `oauthSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful OAuth callback. In api mode the callback returns JSON unless this is set, in which case it redirects with `#token=…&refreshToken=…` |
+| `magicLinkSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful magic-link sign-in. Same api-mode behavior as `oauthSuccessRedirect` |
 
 Cookie name comes from `session.cookieName` (default `'authcore_token'`). See `@authcore/types` for the full `SessionConfig` shape.
 

@@ -24,6 +24,17 @@ export interface AuthModuleOptions extends AuthCoreConfig {
    * and `cookie-parser` middleware registered in `main.ts`.
    */
   useCookies?: boolean
+  /**
+   * Where to redirect after a successful OAuth callback. Default in cookie
+   * mode: '/'. In api mode, the callback returns JSON unless this is set, in
+   * which case it redirects with `#token=…&refreshToken=…`.
+   */
+  oauthSuccessRedirect?: string
+  /**
+   * Where to redirect after a successful magic-link consume. Same cookie/api
+   * mode behavior as `oauthSuccessRedirect`.
+   */
+  magicLinkSuccessRedirect?: string
 }
 
 export interface AuthModuleAsyncOptions
@@ -42,7 +53,11 @@ const sharedProviders: Provider[] = [
   {
     provide: AUTH_MODULE_OPTIONS,
     inject: [AUTH_CONFIG],
-    useFactory: (options: AuthModuleOptions) => ({ baseUrl: options.baseUrl ?? '' }),
+    useFactory: (options: AuthModuleOptions) => ({
+      baseUrl: options.baseUrl ?? '',
+      oauthSuccessRedirect: options.oauthSuccessRedirect,
+      magicLinkSuccessRedirect: options.magicLinkSuccessRedirect,
+    }),
   },
   {
     provide: AUTH_COOKIE_NAME,
