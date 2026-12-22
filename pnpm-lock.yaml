@@ -391,8 +391,8 @@ importers:
         version: link:../types
     devDependencies:
       '@authcore/core':
-        specifier: ^0.12.0
-        version: 0.12.0
+        specifier: workspace:^
+        version: link:../core
       '@prisma/client':
         specifier: ^5.22.0
         version: 5.22.0(prisma@5.22.0)
@@ -545,12 +545,6 @@ packages:
 
   '@asamuzakjp/css-color@3.2.0':
     resolution: {integrity: sha512-K1A6z8tS3XsmCMM86xoWdn7Fkdn9m6RSVtocUrJYIwZnFVkng/PvkEoWtOWmP+Scc6saYWHWZYbndEEXxl24jw==}
-
-  '@authcore/core@0.12.0':
-    resolution: {integrity: sha512-qWs5ytzDmjXRBF06DOxYKmwh3xiVLZzmCJe0H4JkYjjhBLKuzD5DtW4axpFAMZn4nGdVy2+gPqnqsxhvlV9jug==}
-
-  '@authcore/types@0.12.0':
-    resolution: {integrity: sha512-eCYXnd/ZdwGyZhzrGSZG9/rgvG9XQA2Z6UWnINa/63FeGsS01lwW7mIC15aP1ppyZjfTVTEQvOWlJffqOK2G1w==}
 
   '@babel/code-frame@7.29.20':
     resolution: {integrity: sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA==}
@@ -4082,9 +4076,6 @@ packages:
     resolution: {integrity: sha512-4LCcse/U2MHZ63HAJVE+v71o7yOdIe4cZ70Wpf8D/IyjDKYQLV5GD46B+hSTjJsvV5PztjvHoU580EftxjDZFQ==}
     engines: {node: '>=12.20'}
 
-  zod@3.25.76:
-    resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
-
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
@@ -4212,15 +4203,6 @@ snapshots:
       '@csstools/css-parser-algorithms': 3.0.5(@csstools/css-tokenizer@3.0.4)
       '@csstools/css-tokenizer': 3.0.4
       lru-cache: 10.4.3
-
-  '@authcore/core@0.12.0':
-    dependencies:
-      '@authcore/types': 0.12.0
-      bcryptjs: 2.4.3
-      jsonwebtoken: 9.0.3
-      zod: 3.25.76
-
-  '@authcore/types@0.12.0': {}
 
   '@babel/code-frame@7.29.20':
     dependencies:
@@ -7725,8 +7707,6 @@ snapshots:
   xtend@4.0.2: {}
 
   yocto-queue@1.2.2: {}
-
-  zod@3.25.76: {}
 
   zod@4.6.7: {}
 

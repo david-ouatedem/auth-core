@@ -67,7 +67,7 @@
     }
   },
   "devDependencies": {
-    "@authcore/core": "^0.12.0",
+    "@authcore/core": "workspace:^",
     "@prisma/client": "^5.22.0",
     "@types/node": "^20.0.0",
     "dotenv": "^16.4.0",
