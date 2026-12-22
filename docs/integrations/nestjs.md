@@ -40,6 +40,21 @@ export class AppModule {}
 
 This registers all auth routes under `/auth` and makes guards available globally.
 
+## Injecting providers into the config
+
+Use `AuthModule.registerAsync()` when the config depends on other NestJS providers, such as a `PrismaService` or `ConfigService`. The factory can be async and returns the same options as `register()`:
+
+```ts
+AuthModule.registerAsync({
+  imports: [PrismaModule, ConfigModule], // modules exporting the injected providers
+  inject: [PrismaService, ConfigService],
+  useFactory: (prisma: PrismaService, config: ConfigService) => ({
+    db: prismaAdapter(prisma),
+    session: { strategy: 'jwt', secret: config.getOrThrow<string>('AUTH_SECRET') },
+  }),
+})
+```
+
 ## Protecting Routes
 
 Use `AuthGuard` on any controller or route handler. The authenticated user is injected with `@CurrentUser()`:
@@ -174,6 +189,10 @@ All options from [`@authcore/core` configuration](/configuration) are accepted, 
 | `useCookies` | `boolean` | `false` | Set/clear an httpOnly cookie on register/login/logout/accept-invitation instead of returning the token in the response body |
 
 Cookie name is read from `session.cookieName` (default `'authcore_token'`). See the [Configuration reference](/configuration) for the full session shape.
+
+### `AuthModule.registerAsync({ imports?, inject?, useFactory })`
+
+Same as `register()`, with the options returned by `useFactory`. `inject` lists the providers passed to the factory, and `imports` the modules that export them.
 
 ### Guards
 

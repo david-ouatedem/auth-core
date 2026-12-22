@@ -18,12 +18,19 @@ import { PrismaClient } from '@prisma/client'
 import { prismaAdapter } from '@authcore/prisma-adapter'
 import { AuthModule } from '../auth.module.js'
 import { AuthGuard } from '../auth.guard.js'
+import {
+  AUTH_CORE,
+  AUTH_COOKIE_NAME,
+  AUTH_CSRF_ENABLED,
+  AUTH_MODULE_OPTIONS,
+  AUTH_USE_COOKIES,
+} from '../constants.js'
 import { RolesGuard } from '../roles.guard.js'
 import { CurrentUser, Roles } from '../decorators.js'
 import type { PublicUser } from '@authcore/core'
 import * as dotenv from 'dotenv'
 import { resolve } from 'node:path'
-import type { EmailAdapter } from '@authcore/core'
+import type { DatabaseAdapter, EmailAdapter } from '@authcore/core'
 
 dotenv.config({ path: resolve(process.cwd(), '.env') })
 
@@ -782,5 +789,118 @@ describeIf('@authcore/nestjs OAuth (0.11)', () => {
       .get('/auth/oauth/google/callback')
       .query({ code: 'abc', state: 'forged.signature' })
     expect(res.status).toBe(401)
+  })
+})
+
+describe('AuthModule.registerAsync()', () => {
+  const SETTINGS = 'SETTINGS'
+
+  @Module({
+    providers: [{ provide: SETTINGS, useValue: { secret: AUTH_SECRET, cookieName: 'custom_session' } }],
+    exports: [SETTINGS],
+  })
+  class SettingsModule {}
+
+  it('awaits the factory, injects imported providers and derives every option', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.registerAsync({
+          imports: [SettingsModule],
+          inject: [SETTINGS],
+          useFactory: async (settings: { secret: string; cookieName: string }) => ({
+            db: {} as DatabaseAdapter,
+            session: { strategy: 'jwt', secret: settings.secret, cookieName: settings.cookieName, csrf: true },
+            baseUrl: 'https://api.example.com',
+            useCookies: true,
+          }),
+        }),
+        TestAppModule,
+      ],
+    }).compile()
+
+    expect(moduleRef.get(AUTH_CORE, { strict: false }).config.session.secret).toBe(AUTH_SECRET)
+    expect(moduleRef.get(AUTH_COOKIE_NAME, { strict: false })).toBe('custom_session')
+    expect(moduleRef.get(AUTH_USE_COOKIES, { strict: false })).toBe(true)
+    expect(moduleRef.get(AUTH_CSRF_ENABLED, { strict: false })).toBe(true)
+    expect(moduleRef.get(AUTH_MODULE_OPTIONS, { strict: false })).toEqual({ baseUrl: 'https://api.example.com' })
+
+    const asyncApp = moduleRef.createNestApplication()
+    await asyncApp.init()
+    try {
+      const res = await request(asyncApp.getHttpServer()).get('/dashboard')
+      expect(res.status).toBe(401)
+    } finally {
+      await asyncApp.close()
+    }
+  })
+
+  it('fails to start when the factory rejects', async () => {
+    const compiling = Test.createTestingModule({
+      imports: [
+        AuthModule.registerAsync({
+          useFactory: async () => {
+            throw new Error('config unavailable')
+          },
+        }),
+      ],
+    }).compile()
+
+    await expect(compiling).rejects.toThrow('config unavailable')
+  })
+})
+
+describeIf('AuthModule.registerAsync() with an injected PrismaService', () => {
+  class PrismaService extends PrismaClient {
+    constructor() {
+      super({ datasources: { db: { url: DATABASE_URL } } })
+    }
+  }
+
+  @Module({ providers: [PrismaService], exports: [PrismaService] })
+  class PrismaModule {}
+
+  it('registers a user, authenticates and builds email links from baseUrl', async () => {
+    const { provider, sent } = createCaptureEmail()
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.registerAsync({
+          imports: [PrismaModule],
+          inject: [PrismaService],
+          useFactory: (injected: PrismaService) => ({
+            db: prismaAdapter(injected),
+            session: { strategy: 'jwt', secret: AUTH_SECRET },
+            email: { provider, from: 'auth@example.com' },
+            features: ['passwordReset'],
+            baseUrl: 'https://api.example.com',
+          }),
+        }),
+        TestAppModule,
+      ],
+    }).compile()
+    const service = moduleRef.get(PrismaService, { strict: false })
+    const asyncApp = moduleRef.createNestApplication()
+    await asyncApp.init()
+
+    try {
+      await service.token.deleteMany()
+      await service.user.deleteMany()
+
+      const credentials = { email: 'async@example.com', password: 'securepassword123' }
+      const registered = await request(asyncApp.getHttpServer()).post('/auth/register').send(credentials)
+      expect(registered.status).toBe(201)
+
+      const dashboard = await request(asyncApp.getHttpServer())
+        .get('/dashboard')
+        .set('Authorization', `Bearer ${registered.body.token}`)
+      expect(dashboard.status).toBe(200)
+      expect(dashboard.body.user.email).toBe(credentials.email)
+
+      await request(asyncApp.getHttpServer()).post('/auth/forgot-password').send({ email: credentials.email })
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.html).toContain('https://api.example.com/')
+    } finally {
+      await asyncApp.close()
+      await service.$disconnect()
+    }
   })
 })

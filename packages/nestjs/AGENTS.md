@@ -34,6 +34,19 @@ export class AdminController {
 }
 ```
 
+To inject providers (e.g. a `PrismaService`) into the config, use `registerAsync` instead of creating a second client:
+
+```ts
+AuthModule.registerAsync({
+  imports: [PrismaModule],
+  inject: [PrismaService],
+  useFactory: (prisma: PrismaService) => ({
+    db: prismaAdapter(prisma),
+    session: { strategy: 'jwt', secret: process.env.AUTH_SECRET! },
+  }),
+})
+```
+
 ## Rules for AI coding agents
 
 1. **Use the framework adapter, not `@authcore/core` directly**, unless there is no adapter for the framework. Adapters mount all routes and build reset/verify/invite URLs for you.
