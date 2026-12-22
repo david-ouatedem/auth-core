@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "description": "Shared TypeScript types for AuthCore: User, Token, adapter interfaces and config",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/david-ouatedem/auth-core",
+    "directory": "packages/types"
+  },
   "author": "David Ouatedem",
   "files": [
     "dist",
