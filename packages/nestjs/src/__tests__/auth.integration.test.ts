@@ -794,6 +794,74 @@ describeIf('@authcore/nestjs OAuth (0.11)', () => {
   })
 })
 
+describeIf('@authcore/nestjs — success redirects (cookie mode)', () => {
+  let redirectApp: INestApplication
+  const capture = createCaptureEmail()
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.register({
+          db: prismaAdapter(prisma),
+          session: { strategy: 'jwt', secret: AUTH_SECRET },
+          oauth: { google: makeFakeNestProvider({ email: 'nest-redirect@example.com' }) },
+          features: ['magicLink'],
+          email: { provider: capture.provider, from: 'auth@example.com' },
+          baseUrl: 'http://localhost',
+          useCookies: true,
+          oauthSuccessRedirect: 'https://myapp.com/oauth-done',
+          magicLinkSuccessRedirect: 'https://myapp.com/magic-done',
+        }),
+      ],
+    }).compile()
+    redirectApp = moduleRef.createNestApplication()
+    await redirectApp.init()
+  })
+
+  afterAll(async () => {
+    await redirectApp.close()
+  })
+
+  beforeEach(async () => {
+    capture.sent.length = 0
+    await prisma.token.deleteMany()
+    await prisma.oAuthAccount.deleteMany()
+    await prisma.user.deleteMany()
+  })
+
+  function expectAuthCookies(res: request.Response) {
+    const setCookie = res.headers['set-cookie'] as unknown as string[]
+    expect(setCookie.some((c) => c.startsWith('authcore_token='))).toBe(true)
+    expect(setCookie.some((c) => c.startsWith('authcore_token_refresh='))).toBe(true)
+  }
+
+  it('OAuth callback redirects to oauthSuccessRedirect', async () => {
+    const startRes = await request(redirectApp.getHttpServer()).get('/auth/oauth/google')
+    const state = new URL(startRes.headers['location']!).searchParams.get('state')!
+
+    const res = await request(redirectApp.getHttpServer())
+      .get('/auth/oauth/google/callback')
+      .set('Cookie', startRes.headers['set-cookie'] as unknown as string[])
+      .query({ code: 'remote-code', state })
+
+    expect(res.status).toBe(302)
+    expect(res.headers['location']).toBe('https://myapp.com/oauth-done')
+    expectAuthCookies(res)
+  })
+
+  it('magic-link consume redirects to magicLinkSuccessRedirect', async () => {
+    await request(redirectApp.getHttpServer()).post('/auth/magic-link').send({ email: 'nest-magic@example.com' })
+    expect(capture.sent).toHaveLength(1)
+    const link = new URL(capture.sent[0]!.html.match(/href="(http[^"]+)"/)![1]!)
+
+    const res = await request(redirectApp.getHttpServer()).get(`${link.pathname}${link.search}`)
+
+    expect(res.status).toBe(302)
+    expect(res.headers['location']).toBe('https://myapp.com/magic-done')
+    expectAuthCookies(res)
+  })
+})
+
 describe('AuthModule.registerAsync()', () => {
   const SETTINGS = 'SETTINGS'
 
@@ -814,6 +882,8 @@ describe('AuthModule.registerAsync()', () => {
             session: { strategy: 'jwt', secret: settings.secret, cookieName: settings.cookieName, csrf: true },
             baseUrl: 'https://api.example.com',
             useCookies: true,
+            oauthSuccessRedirect: 'https://app.example.com/oauth-done',
+            magicLinkSuccessRedirect: 'https://app.example.com/magic-done',
           }),
         }),
         TestAppModule,
@@ -824,7 +894,11 @@ describe('AuthModule.registerAsync()', () => {
     expect(moduleRef.get(AUTH_COOKIE_NAME, { strict: false })).toBe('custom_session')
     expect(moduleRef.get(AUTH_USE_COOKIES, { strict: false })).toBe(true)
     expect(moduleRef.get(AUTH_CSRF_ENABLED, { strict: false })).toBe(true)
-    expect(moduleRef.get(AUTH_MODULE_OPTIONS, { strict: false })).toMatchObject({ baseUrl: 'https://api.example.com' })
+    expect(moduleRef.get(AUTH_MODULE_OPTIONS, { strict: false })).toMatchObject({
+      baseUrl: 'https://api.example.com',
+      oauthSuccessRedirect: 'https://app.example.com/oauth-done',
+      magicLinkSuccessRedirect: 'https://app.example.com/magic-done',
+    })
 
     const asyncApp = moduleRef.createNestApplication()
     await asyncApp.init()
