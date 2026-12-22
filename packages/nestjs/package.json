@@ -3,12 +3,18 @@
   "version": "0.12.0",
   "description": "NestJS authentication module with AuthGuard, RolesGuard and decorators: JWT, refresh tokens, email verification, password reset, OAuth and 2FA (AuthCore)",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "files": [
@@ -17,7 +23,7 @@
     "AGENTS.md"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
