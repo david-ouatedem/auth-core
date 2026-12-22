@@ -9,9 +9,14 @@ import path from 'node:path'
 const root = path.resolve(import.meta.dirname ?? path.dirname(new URL(import.meta.url).pathname), '..')
 const dir = mkdtempSync(path.join(tmpdir(), 'authcore-smoke-'))
 
+// Mistakes that only show up when publishing.
 // A hard-coded version stops matching the lockfile as soon as a release bumps it, which breaks publishing.
 for (const name of readdirSync(path.join(root, 'packages'))) {
-  const { dependencies, devDependencies } = JSON.parse(readFileSync(path.join(root, 'packages', name, 'package.json'), 'utf8'))
+  const { dependencies, devDependencies, repository } = JSON.parse(readFileSync(path.join(root, 'packages', name, 'package.json'), 'utf8'))
+  // npm refuses packages with provenance whose repository does not match the one that built them.
+  if (repository?.url !== 'https://github.com/david-ouatedem/auth-core') {
+    throw new Error(`packages/${name}: missing or wrong "repository.url"`)
+  }
   for (const [dependency, range] of Object.entries({ ...dependencies, ...devDependencies })) {
     if (dependency.startsWith('@authcore/') && !range.startsWith('workspace:')) {
       throw new Error(`packages/${name}: ${dependency} must use the workspace: protocol, not ${range}`)
