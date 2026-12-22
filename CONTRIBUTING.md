@@ -7,7 +7,7 @@ Thanks for your interest in contributing to AuthCore! This guide will help you g
 ### Prerequisites
 
 - Node.js >= 18
-- pnpm >= 10
+- pnpm >= 11
 - Docker (for integration tests)
 
 ### Fork the repository
@@ -50,11 +50,13 @@ This is a pnpm monorepo. Packages are in `packages/` and build in dependency ord
 @authcore/core              (depends on types)
 @authcore/core-web          (depends on types — framework-agnostic web auth service)
 @authcore/prisma-adapter    (depends on core)
+@authcore/drizzle-adapter   (depends on core)
 @authcore/resend-adapter    (standalone)
 @authcore/nodemailer-adapter(standalone)
 @authcore/express           (depends on core)
 @authcore/fastify           (depends on core)
 @authcore/nestjs            (depends on core)
+@authcore/nextjs            (depends on core)
 @authcore/react             (depends on core-web, types)
 create-authcore-app         (standalone)
 ```
@@ -179,7 +181,7 @@ The workflow uses GitHub OIDC for [npm provenance](https://docs.npmjs.com/genera
 Create a new package in `packages/` and implement the `DatabaseAdapter` interface from `@authcore/core`:
 
 ```ts
-import type { DatabaseAdapter } from '@authcore/core'
+import type { DatabaseAdapter } from '@authcore/types'
 
 export function myAdapter(client: MyClient): DatabaseAdapter {
   return {
@@ -202,11 +204,11 @@ See `packages/prisma-adapter` for a reference implementation.
 Implement the `EmailAdapter` interface from `@authcore/core`:
 
 ```ts
-import type { EmailAdapter } from '@authcore/core'
+import type { EmailAdapter } from '@authcore/types'
 
 export function myEmailAdapter(config: MyConfig): EmailAdapter {
   return {
-    send: async ({ to, subject, html, text }) => { ... },
+    send: async ({ from, to, subject, html, text }) => { ... },
   }
 }
 ```
