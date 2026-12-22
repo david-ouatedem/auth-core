@@ -1,5 +1,29 @@
 # create-authcore-app
 
+## 1.0.0
+
+### Major Changes
+
+- 8172d6e: AuthCore 1.0.
+
+  **Security.** This release fixes weaknesses in two-factor authentication, magic links, OAuth account linking, invitations and password reset that affect every 0.x version. Upgrade, then follow the checklist of the [migration guide](https://david-ouatedem.github.io/auth-core/migration/0.x-to-1.0), which lists every breaking change.
+
+  **Same behaviour everywhere.** Express, Fastify, NestJS and Next.js now share one HTTP implementation (`createHttpHandler` in `@authcore/core`), with the same routes, cookies, redirects and error codes. `cookie-parser` and `@fastify/cookie` are no longer needed.
+
+  **New**
+
+  - `emailVerification` sends the verification email on registration, and `POST /resend-verification` sends another one
+  - `pages` option to choose where email links go
+  - `callbacks.onEmailVerified`, `callbacks.onInvite` and `rbac.canInvite`
+  - The browser SDK renews expired sessions by itself, once for all concurrent requests and tabs
+  - Support for Express 5, NestJS 12, Next.js 16, Drizzle up to 0.45, Nodemailer up to 11 and Resend 6
+  - `prismaAdapter` accepts a Prisma 5 or 6 client without a cast
+  - `create-authcore-app` generates a random secret and installs matching package versions
+
+### Patch Changes
+
+- 6852615: Docs and discoverability: sharper npm descriptions, keywords, homepage and bugs links on every package; new package READMEs/landing text for `@authcore/core`; ship an `AGENTS.md` with canonical usage and guardrails in core, express, fastify, nestjs, nextjs and react, and in every `create-authcore-app` template. No runtime changes.
+
 ## 0.12.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 {
   "name": "create-authcore-app",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "Scaffold a full-stack app with working authentication in one command (npx create-authcore-app)",
   "type": "module",
   "license": "MIT",

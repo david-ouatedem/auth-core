@@ -1,6 +1,6 @@
 {
   "name": "@authcore/fastify",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "Fastify authentication plugin: register, login, refresh tokens, email verification, password reset, OAuth and 2FA, plus preHandler hooks and RBAC (AuthCore)",
   "author": "David Ouatedem",
   "repository": {
