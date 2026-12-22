@@ -1,6 +1,6 @@
 {
   "name": "@authcore/core-web",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "Framework-agnostic browser auth client for AuthCore (fetch-based, api/cookie modes, session persistence)",
   "license": "MIT",
   "author": "Phanuel Wayne",

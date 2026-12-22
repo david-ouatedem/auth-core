@@ -1,5 +1,17 @@
 # authcore-example-nextjs
 
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [6852615]
+- Updated dependencies [3c4e17a]
+- Updated dependencies [8172d6e]
+  - @authcore/core@1.0.0
+  - @authcore/drizzle-adapter@1.0.0
+  - @authcore/nextjs@1.0.0
+  - @authcore/react@1.0.0
+
 ## 0.0.1
 
 ### Patch Changes

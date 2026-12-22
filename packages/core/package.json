@@ -1,6 +1,6 @@
 {
   "name": "@authcore/core",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "Self-hosted authentication for Node.js: register/login, JWT + rotating refresh tokens, email verification, password reset, invitations, magic links, OAuth and TOTP 2FA. Framework-agnostic core with a published threat model.",
   "license": "MIT",
   "author": "David Ouatedem",
