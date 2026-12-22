@@ -158,9 +158,7 @@ Same as `register()`, with the options returned by `useFactory`. `inject` lists 
 
 ```ts
 // main.ts
-import cookieParser from 'cookie-parser'
 const app = await NestFactory.create(AppModule)
-app.use(cookieParser())
 ```
 
 ```ts
@@ -181,7 +179,7 @@ When `useCookies: true`:
 - `POST /auth/logout` clears the cookie.
 - `AuthGuard` / `AuthOptionalGuard` fall back to reading the cookie if no `Authorization: Bearer ...` header is present.
 
-Cookie mode requires `@nestjs/platform-express` (the default) and `cookie-parser` middleware in `main.ts`.
+No `cookie-parser` is needed: AuthCore reads its own cookies.
 
 ### Decorators
 

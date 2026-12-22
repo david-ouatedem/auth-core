@@ -1,6 +1,6 @@
 # Refresh Tokens
 
-AuthCore 0.10 introduces refresh tokens with rotation and server-side revocation. Use them to keep JWTs short-lived (15m) while still giving users long sessions (30d default), and to gain the ability to revoke a compromised session before the JWT expires.
+AuthCore issues refresh tokens with rotation and server-side revocation. Use them to keep JWTs short-lived (15m) while still giving users long sessions (30d default), and to gain the ability to revoke a compromised session before the JWT expires.
 
 ## How it works
 
@@ -8,7 +8,7 @@ AuthCore 0.10 introduces refresh tokens with rotation and server-side revocation
 - The refresh token is stored in the DB as a SHA-256 hash (same pattern as the other AuthCore tokens). The raw value is shown to the user once and never again.
 - **`POST /auth/refresh`** validates the refresh token, deletes the row, and issues a fresh JWT + a new refresh token. This is "rotation" — using a refresh token invalidates it. Stolen refresh tokens become useless the next time the legitimate user refreshes.
 - **`POST /auth/revoke`** deletes a single refresh token (idempotent).
-- **`auth.revokeAll(userId)`** deletes every refresh token for a user — "log out everywhere". Useful after a password change or a security incident.
+- **`auth.revokeAll(userId)`** deletes every refresh token for a user — "log out everywhere". JWTs already issued stay valid until they expire, so keep `expiresIn` short. Useful after a password change or a security incident.
 
 ## Recommended defaults
 
@@ -36,7 +36,7 @@ auth.revoke(rawRefreshToken)    // idempotent
 auth.revokeAll(userId)          // log out everywhere
 ```
 
-### HTTP routes (added to all three framework adapters)
+### HTTP routes (mounted by every framework adapter)
 
 | Method | Path | Body | Description |
 |--------|------|------|-------------|
@@ -54,11 +54,12 @@ await revokeSession()   // server-side revoke + clear local state
 ## Cookie mode vs api mode
 
 - **api mode** (Bearer): the refresh token lives in `localStorage` under `${storageKey}_refresh` when `persistSession: true`.
-- **cookie mode**: the refresh token is set as an httpOnly cookie `${cookieName}_refresh` and the browser carries it automatically. The server reads it from `req.cookies`.
+- **cookie mode**: the refresh token is set as an httpOnly cookie `${cookieName}_refresh` and the browser carries it automatically. No cookie parser is needed.
 
 ## When to revoke all sessions
 
-- After a successful password reset (`callbacks.onPasswordReset` is a good place to call `auth.revokeAll(user.id)`).
+A password reset already does it, and also invalidates the JWTs issued before it. Call `auth.revokeAll(userId)`:
+
 - After an admin-flagged compromise.
 - When a user actively requests "log me out everywhere" from your UI.
 

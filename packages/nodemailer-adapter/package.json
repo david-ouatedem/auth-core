@@ -46,7 +46,7 @@
     "@authcore/types": "workspace:^"
   },
   "peerDependencies": {
-    "nodemailer": "^6.9.0"
+    "nodemailer": ">=6.9.0 <12.0.0"
   },
   "devDependencies": {
     "@types/nodemailer": "^6.4.0",
@@ -58,6 +58,9 @@
     "dist",
     "README.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "license": "MIT",
   "homepage": "https://david-ouatedem.github.io/auth-core/",
   "bugs": {

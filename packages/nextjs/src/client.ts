@@ -14,7 +14,7 @@
  * import { AuthProvider } from '@authcore/nextjs/client'
  * export function Providers({ children }: { children: React.ReactNode }) {
  *   return (
- *     <AuthProvider baseUrl="" mode="cookie">
+ *     <AuthProvider baseUrl="/api/auth" mode="cookie">
  *       {children}
  *     </AuthProvider>
  *   )

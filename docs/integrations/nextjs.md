@@ -8,7 +8,7 @@
 pnpm add @authcore/nextjs @authcore/core @authcore/prisma-adapter @authcore/resend-adapter
 ```
 
-Supports **Next.js 13.4 +**, **14**, and **15** on the App Router.
+Supports **Next.js 13.4+**, **14**, **15** and **16** on the App Router.
 
 ## Set up the AuthCore instance
 
@@ -72,6 +72,7 @@ That single file exposes every AuthCore route:
 | POST | `/api/auth/refresh` | Rotate refresh token |
 | POST | `/api/auth/revoke` | Revoke refresh token |
 | POST | `/api/auth/verify-email` | Verify email |
+| POST | `/api/auth/resend-verification` | Send a new verification email |
 | POST | `/api/auth/forgot-password` | Request reset |
 | POST | `/api/auth/reset-password` | Complete reset |
 | POST | `/api/auth/invite` | Invite (authed) |
@@ -80,6 +81,11 @@ That single file exposes every AuthCore route:
 | GET | `/api/auth/oauth/:provider/callback` | OAuth callback |
 | POST | `/api/auth/magic-link` | Send magic-link email |
 | GET | `/api/auth/magic-link/consume` | Consume magic-link token |
+| POST | `/api/auth/2fa/{setup,enable,disable,verify,recovery}` | [Two-factor authentication](/security/two-factor) |
+
+If you mount the route elsewhere than `/api/auth`, pass `basePath` to `createNextAuthHandler`.
+
+Email links open pages of your app: `/verify-email`, `/reset-password` and `/accept-invitation`. Each one reads `?token=` and calls the matching `useAuth()` method. Change them with [`pages`](/configuration#http-options). The [example app](/examples/nextjs) has all of them.
 
 ## Use the session in Server Components
 
@@ -105,6 +111,15 @@ export default async function Account() {
   const user = await requireUser()  // throws if no session
   return <p>{user.email}</p>
 }
+```
+
+When the access token has expired, `getCurrentUser()` returns `null` even though the refresh cookie is still valid: a Server Component cannot renew it. Redirect to your login page as above. The client SDK renews the session there, so have the page send signed-in users back:
+
+```tsx
+const { isAuthenticated } = useAuth()
+useEffect(() => {
+  if (isAuthenticated) router.replace('/dashboard')
+}, [isAuthenticated, router])
 ```
 
 ## Protect routes with middleware
@@ -137,7 +152,7 @@ import { AuthProvider } from '@authcore/nextjs/client'
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
-    <AuthProvider baseUrl="" mode="cookie">
+    <AuthProvider baseUrl="/api/auth" mode="cookie">
       {children}
     </AuthProvider>
   )
@@ -152,7 +167,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
-`baseUrl=""` because the API routes are same-origin in a Next.js app. `mode="cookie"` is the recommended Next.js default (httpOnly cookies set by the route handler).
+`baseUrl="/api/auth"` is where the catch-all route is mounted, on the same origin. `mode="cookie"` is the recommended Next.js default (httpOnly cookies set by the route handler).
 
 Then use `useAuth()` in any Client Component:
 
@@ -170,7 +185,7 @@ export function LoginForm() {
 
 - **Always set `export const runtime = 'nodejs'`** in `app/api/auth/[...authcore]/route.ts`. The default Edge runtime can't run `bcryptjs` or `jsonwebtoken`.
 - **`AUTH_SECRET` must be available at request time.** In Next.js, `process.env.AUTH_SECRET` reads from server-side env vars — never leak it into a `NEXT_PUBLIC_…` variable.
-- **`NEXT_PUBLIC_BASE_URL`** is the only env var you should expose to the browser. The client SDK uses same-origin (`baseUrl=""`) so this is only needed by server code to build email links.
+- **`NEXT_PUBLIC_BASE_URL`** is the only env var you should expose to the browser. The client SDK calls the same origin (`baseUrl="/api/auth"`), so this is only needed by server code to build email links.
 - **Cookie domain across subdomains** — if your API is at `api.myapp.com` and your frontend is at `myapp.com`, set `cookieName` explicitly and configure cookies with the parent domain. By default Next.js sets cookies for the current host only.
 
 ## Next steps

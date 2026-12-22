@@ -138,7 +138,7 @@ export async function useRecoveryCode(params: {
   if (!user) throw new Error('USER_NOT_FOUND')
   if (!user.twoFactorEnabled) throw new Error('TWO_FACTOR_NOT_ENABLED')
 
-  const tokenRecord = await db.findToken(rawCode, 'RECOVERY_CODE')
+  const tokenRecord = await db.findToken(rawCode.trim().toUpperCase(), 'RECOVERY_CODE')
   // The token must (1) exist, (2) belong to this user, (3) be non-expired.
   // Recovery codes are stored with a far-future expiry so the second check is
   // belt-and-suspenders — but verifying user ownership prevents an attacker

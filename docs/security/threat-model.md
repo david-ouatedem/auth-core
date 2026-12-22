@@ -16,7 +16,7 @@ What we're protecting, in order of damage if compromised:
 
 | Asset | Compromise impact |
 |---|---|
-| **`session.secret` (AUTH_SECRET env var)** | Total breach: an attacker can forge any session JWT, decrypt any OAuth state envelope, mint 2FA challenge tokens. Rotation invalidates all live sessions. |
+| **`session.secret` (AUTH_SECRET env var)** | Total breach: an attacker can forge any session JWT or OAuth state, mint 2FA challenge tokens. Rotation invalidates all live sessions. |
 | **User password hashes** | Offline brute force against bcryptjs ≥12 rounds. Per-user cost is high but not infinite. |
 | **TOTP secrets** | Allows generating valid 2FA codes for a user. Stored plaintext (see [Known tradeoffs](#known-tradeoffs)). |
 | **Refresh token hashes** | Stored SHA-256 hashed; the raw token grants `auth.refresh()` for the remaining TTL. |
@@ -63,7 +63,7 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 |---|---|
 | **Offline brute force on DB dump** | `bcryptjs` with ≥12 rounds (silently clamped — `packages/core/src/utils/password.ts`). Each guess costs ~250ms on modern hardware. |
 | **Online brute force / credential stuffing** | Not directly mitigated. App is responsible. Hook: `callbacks.onFailedLogin` fires on every failure so apps can rate-limit by IP+email. |
-| **Timing-based username enumeration via login** | bcryptjs runtime dominates — login response time is constant regardless of whether the email exists. |
+| **Timing-based username enumeration via login** | Unknown emails are compared against a decoy bcrypt hash, so both cases take the same time (`packages/core/src/auth.ts`). |
 | **Plain-text passwords in logs** | Never logged. `Zod` validation strips passwords from error messages. Bcrypt hashing happens before any error surface. |
 
 ### Token attacks
@@ -71,8 +71,8 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 | Threat | Mitigation |
 |---|---|
 | **Token leak in DB dump** | All tokens (email-verify, password-reset, refresh, magic-link, recovery codes) stored as SHA-256 hashes (`packages/core/src/utils/token.ts:hashToken`). Raw value never persists. |
-| **Token replay (single-use enforcement)** | Reset / verify / magic-link / recovery-code tokens are deleted from the DB before the success response. A second request returns `INVALID_TOKEN` (`features/passwordReset.ts`, `features/magicLink.ts`, `features/twoFactor.ts`). |
-| **Refresh token theft** | Rotation: every successful `/refresh` deletes the old token row and issues a new one. Stolen refresh tokens become useless on the next legitimate refresh. `auth.revokeAll(userId)` is the global kill switch. |
+| **Token replay (single-use enforcement)** | Reset / verify / magic-link / recovery-code tokens are claimed by an atomic delete before anything else happens (`features/consumeToken.ts`). Of two concurrent requests with the same token, one gets `INVALID_TOKEN`. |
+| **Refresh token theft** | Rotation: every successful `/refresh` deletes the old token row and issues a new one. Stolen refresh tokens become useless on the next legitimate refresh. A thief who refreshes first keeps the session until it is revoked: reuse is not detected. `auth.revokeAll(userId)` is the global kill switch. |
 | **Timing-based token guessing** | All token comparisons use `crypto.timingSafeEqual` via `safeCompareTokens` (CSRF) or SHA-256 + DB index lookup (everything else). |
 | **Short-token brute force** | Opaque tokens are 32 random bytes / 256 bits of entropy (`generateOpaqueToken`). Infeasible to brute force. |
 
@@ -83,25 +83,25 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 | **`alg: none` / algorithm confusion** | `verifyJwt` (`packages/core/src/utils/token.ts:95`) hardcodes `algorithms: ['HS256']` in the verify call. Even if an attacker sends a token with `alg: none`, verify rejects it. |
 | **JWT expiry bypass** | `jsonwebtoken` library enforces `exp` claim. Tokens are minted with `expiresIn: '7d'` default (recommend `'15m'` paired with refresh tokens). |
 | **Algorithm downgrade via JWS-to-JWE confusion** | We only sign with HS256; no JWE in the library. There's no key resolution that an attacker could redirect. |
-| **2FA challenge token reused as session token (or vice versa)** | Challenge tokens carry `scope: '2fa-pending'` (`utils/token.ts:signTwoFactorChallenge`). `verifyTwoFactorChallenge` rejects tokens with any other scope. Session JWT verification rejects challenge-scoped tokens implicitly because no AuthCore code reads `scope` on session JWTs. |
+| **2FA challenge token reused as session token (or vice versa)** | Challenge tokens carry `scope: '2fa-pending'` (`utils/token.ts:signTwoFactorChallenge`). `verifyTwoFactorChallenge` rejects tokens with any other scope. `verifyJwt` rejects any token that carries a `scope`. |
 | **Compromised AUTH_SECRET** | All JWTs are minted with one secret. Rotation invalidates every live session — by design. There's no key-id rotation built in; the assumption is that a `session.secret` rotation is paired with a session purge. |
 
 ### OAuth attacks
 
 | Threat | Mitigation |
 |---|---|
-| **State forgery / CSRF on callback** | State is an HMAC-SHA256-signed envelope (`packages/core/src/features/oauth.ts:signEnvelope`) carrying nonce, provider id, PKCE verifier, redirect URI, and issued-at timestamp. Verified with `timingSafeEqual`. Tampered state → 401 `INVALID_TOKEN`. |
+| **State forgery / CSRF on callback** | State is an HMAC-SHA256-signed envelope (`packages/core/src/features/oauth.ts:signEnvelope`) carrying nonce, provider id, redirect URI, and issued-at timestamp. Verified with `timingSafeEqual`, and must match an httpOnly cookie of the browser that started the flow. Tampered state → 401 `INVALID_TOKEN`. |
 | **State replay** | 10-minute TTL on the `issuedAt` claim. Beyond the window → 401. |
-| **Authorization code interception (mobile / public clients)** | PKCE (S256) is always sent — `code_challenge` on the authorize URL, `code_verifier` on the token exchange. Even providers without strict PKCE enforcement get the same level of protection. |
-| **Account takeover via unverified email** | Auto-link policy refuses to link an OAuth account to an existing local user when the provider reports `email_verified: false`. Throws `EMAIL_NOT_VERIFIED_BY_PROVIDER` (409). Blocks the "attacker registers unverified Gmail with victim's address, then signs in via Google" attack. |
+| **Authorization code interception (mobile / public clients)** | PKCE (S256) is always sent — `code_challenge` on the authorize URL, `code_verifier` on the token exchange. The verifier is derived from the server secret and never leaves the server. Even providers without strict PKCE enforcement get the same level of protection. |
+| **Account takeover via unverified email** | Auto-link policy refuses to link an OAuth account to an existing local user when the provider reports `email_verified: false`. Throws `EMAIL_NOT_VERIFIED_BY_PROVIDER` (409). Microsoft emails count as verified only when the issuing tenant can be trusted for them. |
 | **Apple client-secret JWT compromise** | Client secret is a per-request JWT signed with the `.p8` private key, valid for 10 minutes. If a generated JWT leaks, blast radius is one exchange. Long-term compromise requires the `.p8` file itself. |
 
 ### CSRF (cookie mode)
 
 | Threat | Mitigation |
 |---|---|
-| **Cross-site state-changing requests** | Synchronizer-token pattern, opt-in via `session.csrf: true`. Non-httpOnly `${cookieName}_csrf` cookie + `X-CSRF-Token` header. `safeCompareTokens` for verification. Off by default for backward compatibility, but recommended in cookie mode. |
-| **CSRF cookie reset bypass** | First request (before cookie exists) is exempt — necessary because the user needs to log in to GET the cookie. This is the standard synchronizer-token design. State-changing requests with no CSRF cookie at all are accepted; state-changing requests with a CSRF cookie but wrong header are rejected. |
+| **Cross-site state-changing requests** | Double-submit cookie, opt-in via `session.csrf: true`. Non-httpOnly `${cookieName}_csrf` cookie + `X-CSRF-Token` header. `safeCompareTokens` for verification. Off by default for backward compatibility, but recommended in cookie mode. |
+| **CSRF cookie reset bypass** | Only requests without any auth cookie are exempt. With an auth cookie, a missing or different CSRF token is refused. |
 | **SameSite-only bypass** | Cookies are `SameSite=Lax`. Modern browsers block cross-site POST navigations. CSRF guard is defense-in-depth above SameSite. |
 
 ### Magic-link attacks
@@ -109,21 +109,23 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 | Threat | Mitigation |
 |---|---|
 | **Email account takeover → magic-link account takeover** | This is by design — magic-link trusts the email channel. If a user's email is compromised, their AuthCore account is compromised. Not a library-level mitigation. The user must protect their email account. |
-| **Token replay** | Single-use: token row deleted before the consume response. Second click returns 400 `INVALID_TOKEN`. |
+| **Token replay** | Single-use: token row atomically deleted first. Second click returns 400 `INVALID_TOKEN`. |
 | **Brute-force consume** | Tokens are 256-bit opaque values, 15-minute TTL. Brute force is infeasible. |
-| **Enumeration via send** | `POST /magic-link` always returns 200 regardless of whether the email exists. Auto-create creates a row anyway (with sentinel password hash), so even response timing doesn't leak existence. |
+| **Enumeration via send** | `POST /magic-link` always returns 200 regardless of whether the email exists. Auto-create creates a row anyway (with sentinel password hash). |
 
 ### 2FA attacks
 
 | Threat | Mitigation |
 |---|---|
-| **TOTP brute force** | 6-digit code = 1,000,000 possibilities. App is responsible for rate-limiting `verifyTwoFactor` (hook: `onFailedLogin` analog — TODO: dedicated callback). Without rate limiting an attacker can guess in ~10 minutes worst-case. |
+| **TOTP brute force** | 6-digit code = 1,000,000 possibilities. App is responsible for rate-limiting `verifyTwoFactor` (`callbacks.onFailedLogin` fires with `INVALID_TWO_FACTOR_CODE`). Without rate limiting, an attacker who already has the password can guess the code. |
 | **TOTP replay** | RFC 6238 design: codes are time-bound to a 30s step ±1. Replaying within ~90s window works (this is acceptable — same as every other TOTP implementation). Apps that need replay protection must track used codes themselves. |
 | **TOTP secret compromise via DB dump** | Plaintext at rest — see [Known tradeoffs](#known-tradeoffs). |
 | **Recovery code brute force** | Codes are `xxxx-xxxx-xxxx` from 31-character alphabet, ~63 bits of entropy. Infeasible to brute force. SHA-256 hashed at rest. Single-use. |
 | **Recovery code cross-user use** | `useRecoveryCode` verifies the token's `userId` matches the challenge JWT's `sub` (`features/twoFactor.ts`). Stolen recovery code can't authenticate as a different user. |
 | **2FA bypass via session-token reuse as challenge** | Scope check on the challenge JWT — see JWT attacks above. |
 | **2FA bypass via disable without re-auth** | `auth.disableTwoFactor` requires the user's current password. A stolen session cookie can't silently turn 2FA off. |
+| **2FA bypass via another sign-in method** | Magic links and OAuth return the same challenge as passwords. |
+| **Replacing the second factor with a stolen session** | `setupTwoFactor` refuses while 2FA is on. |
 | **Phishing of TOTP codes** | Not mitigated. Same limitation as every TOTP implementation. WebAuthn / passkeys would mitigate this — not yet shipped. |
 
 ### Email and identity
@@ -132,15 +134,18 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 |---|---|
 | **Email enumeration via `/forgot-password`** | Always returns 200, regardless of whether the email exists. Email-send errors are caught and swallowed. |
 | **Email enumeration via `/register`** | Returns 409 on duplicate email. This is a deliberate UX choice — the alternative (200 with "check your email") confuses users who genuinely forgot they have an account. Apps that prefer enumeration-safe signup can catch the 409 client-side and show a generic message. |
-| **Secret leak in email body (CVE-class)** | Reset / verify / invite / magic-link URLs are built from `baseUrl + paths.*` supplied by the framework adapter. `auth.forgotPassword` throws `MISSING_URL` (500) if a direct caller forgets to supply one. Was the cause of CVE-2026-AUTHCORE-001 in 0.5.0–0.8.x; fixed in 0.9.0. **Apps that ran 0.5–0.8 with passwordReset enabled must rotate AUTH_SECRET.** |
+| **Secret leak in email body (CVE-class)** | Reset / verify / invite / magic-link URLs are built from `baseUrl + paths.*` supplied by the framework adapter. `auth.forgotPassword` throws `MISSING_URL` (500) if a direct caller forgets to supply one. Was the cause of an `AUTH_SECRET` leak in 0.5.0–0.8.x; fixed in 0.9.0. **Apps that ran 0.5–0.8 with passwordReset enabled must rotate AUTH_SECRET.** |
 | **Email verification bypass via cross-link** | Verify-email tokens are not magic-link tokens — they have `type: 'EMAIL_VERIFICATION'` and `findToken` filters by type. A token of one type cannot be redeemed as another. |
 | **Invitation as account takeover** | Invitations create the user; `acceptInvitation` sets the password. The invite link is the only way to claim that account. Treated as a 48-hour single-use token. |
+| **Privilege escalation via invitation** | An inviter can only grant `rbac.defaultRole` or their own role, unless `rbac.canInvite` says otherwise. |
+| **Account pre-hijacking** | Registering someone else's address gives nothing: when the owner proves it (OAuth, magic link, reset, invitation), the password, sessions and OAuth links set before are dropped (`features/claimAccount.ts`). |
+| **Surviving sessions after a password change** | JWTs carry a fingerprint of the password hash and a reset revokes every refresh token. |
 
 ## Out of scope
 
 AuthCore does NOT defend against, and the host app is responsible for:
 
-1. **DoS and rate limiting.** Wire your own via `callbacks.onFailedLogin`. The Anthropic recommendation: rate-limit at the load balancer or in middleware before requests reach AuthCore.
+1. **DoS and rate limiting.** Wire your own via `callbacks.onFailedLogin`, or rate-limit at the load balancer or in middleware before requests reach AuthCore.
 2. **Account lockout after N failed attempts.** Same as above.
 3. **Impossible-travel detection.** Check IP / geolocation in `callbacks.onSignIn`.
 4. **Device fingerprinting / session anomaly detection.**
@@ -172,8 +177,9 @@ Inventory for compliance reviews and security auditors.
 | Apple client secret JWT | ES256 | signed with developer's .p8 key, default 10min TTL | `packages/core/src/oauth/apple.ts:generateAppleClientSecret` |
 | TOTP code | HOTP/HMAC-SHA1 (RFC 6238) | 30s period, 6 digits, ±1 step drift | `packages/core/src/utils/totp.ts` |
 | TOTP secret | `crypto.randomBytes` | 20 bytes / 160 bits, base32 encoded | `packages/core/src/utils/totp.ts:generateTotpSecret` |
+| Password fingerprint in JWTs | HMAC-SHA256 | keyed with `session.secret` | `packages/core/src/utils/token.ts` |
 | Recovery code | `crypto.randomBytes` (per char) | 31-char alphabet, 12 chars + 2 dashes, ~63 bits | `packages/core/src/utils/totp.ts:generateRecoveryCodes` |
-| CSRF synchronizer token | `crypto.randomBytes` | 32 bytes / 256 bits, hex | `packages/core/src/utils/token.ts:generateCsrfToken` |
+| CSRF token | `crypto.randomBytes` | 32 bytes / 256 bits, hex | `packages/core/src/utils/token.ts:generateCsrfToken` |
 
 **SHA-1 in TOTP** is RFC-mandated and what every authenticator app expects. The HMAC construction makes this safe even with SHA-1's collision weakness — preimage resistance is what matters here, and SHA-1's preimage resistance is unbroken.
 
@@ -191,9 +197,13 @@ The user's TOTP secret is stored unencrypted in `users.two_factor_secret`. Colum
 
 If your threat model demands it, encrypt the column with your KMS via Drizzle's `customType` and a getter/setter. The adapter contract doesn't constrain how `twoFactorSecret` is stored.
 
+### OAuth provider tokens stored plaintext
+
+`oauth_accounts` keeps the provider's access and refresh tokens readable, for the same reasons as TOTP secrets. Request only the scopes you need.
+
 ### Magic-link auto-creates users
 
-`POST /magic-link` for an unknown email creates a new user (with `emailVerified: true`, since the email was just confirmed by the link's arrival). This means:
+`POST /magic-link` for an unknown email creates a new user, whose email becomes verified when the link is opened. This means:
 
 - Anyone with an email account can create AuthCore accounts on your service.
 - This is the same property as `POST /register` — both flows let arbitrary emails become users.

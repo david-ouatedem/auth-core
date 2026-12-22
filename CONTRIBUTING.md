@@ -191,8 +191,13 @@ export function myAdapter(client: MyClient): DatabaseAdapter {
     updateUser: async (id, data) => { ... },
     createToken: async (data) => { ... },
     findToken: async (token, type) => { ... },
-    deleteToken: async (id) => { ... },
+    deleteToken: async (id) => { ... }, // atomic; true only if this call removed the row
     deleteExpiredTokens: async () => { ... },
+    deleteTokensByUserAndType: async (userId, type) => { ... },
+    findOAuthAccount: async (provider, providerAccountId) => { ... },
+    createOAuthAccount: async (data) => { ... },
+    updateOAuthAccount: async (id, data) => { ... },
+    deleteOAuthAccountsByUser: async (userId) => { ... },
   }
 }
 ```
@@ -217,17 +222,15 @@ See `packages/resend-adapter` or `packages/nodemailer-adapter` for reference.
 
 ## Adding a New Framework Adapter
 
-Framework adapters wrap `@authcore/core` and expose framework-native APIs. Your adapter should:
+All HTTP behaviour (routes, cookies, CSRF, redirects, error codes) lives in `createHttpHandler` from `@authcore/core`, so an adapter only translates requests and responses:
 
-1. Accept an `AuthCoreConfig` and create a core instance with `createAuth(config)`
-2. Expose an authentication middleware/guard
-3. Expose a role-checking middleware/guard
-4. Register all auth routes (register, login, logout, me, verify-email, forgot-password, reset-password, invite, accept-invitation)
-5. Map `AuthError` to the framework's HTTP error type — 401 for missing/invalid auth, 403 only for role denials
-6. **Read `core.config.session.cookieName` once and thread it into BOTH the cookie writer (route handlers) AND the cookie reader (middleware/guard).** If the two paths use different names you get a permanent 401 loop on `/me` — this is the bug we fixed in 0.9. Per-router/per-plugin `cookieName` overrides are allowed for backward compatibility, but they MUST be threaded through to the middleware too.
-7. Build `resetUrl` as `${baseUrl}${paths.resetPassword}` and pass it as `auth.forgotPassword(body, { resetUrl })`. Mirror the existing `inviteUrl` pattern at `packages/express/src/router.ts:139`. Core throws `MISSING_URL` (500) if a caller forgets — this is intentional so a missing plumbing step fails loudly instead of silently leaking config into emails.
+1. Accept an `AuthCoreConfig` and create a core instance with `createAuth(config)`.
+2. Create one handler with `createHttpHandler(core, options)`, where `options` is `AuthHttpOptions`.
+3. For each entry of `AUTH_ROUTES`, mount `handler.paths[name]` with its `method` and call `handler.handle(name, { method, headers, body, query, provider, mountPath })`. Also mount `POST` on the `oauthCallback` path, with a form body parser (Apple).
+4. Write the answer back: `status`, `headers`, one `Set-Cookie` per entry of `cookies`, and the JSON `body` if there is one.
+5. Expose an auth middleware/guard built on `extractAccessToken(headers, cookieName)` and `core.verifyToken()` (401), and a role check (403). Use the same cookie name as the handler: `options.cookieName ?? config.session.cookieName ?? DEFAULT_COOKIE_NAME`.
 
-See `packages/express`, `packages/fastify`, or `packages/nestjs` for reference.
+`packages/express/src/router.ts` is the shortest reference.
 
 ## Security
 

@@ -22,6 +22,9 @@
     "README.md",
     "AGENTS.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
@@ -33,8 +36,8 @@
     "@authcore/types": "workspace:^"
   },
   "peerDependencies": {
-    "@nestjs/common": "^10.0.0 || ^11.0.0",
-    "@nestjs/core": "^10.0.0 || ^11.0.0",
+    "@nestjs/common": "^10.0.0 || ^11.0.0 || ^12.0.0",
+    "@nestjs/core": "^10.0.0 || ^11.0.0 || ^12.0.0",
     "reflect-metadata": "^0.1.13 || ^0.2.0"
   },
   "devDependencies": {
@@ -79,5 +82,8 @@
   "homepage": "https://david-ouatedem.github.io/auth-core/",
   "bugs": {
     "url": "https://github.com/david-ouatedem/auth-core/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

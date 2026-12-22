@@ -1906,6 +1906,16 @@ describe('security guarantees', () => {
       expect(users.get(user.id)!.twoFactorSecret).toBe(secret)
     })
 
+    it('accepts a recovery code typed in lower case, once', async () => {
+      const { auth, signUp, enable2fa } = setup()
+      const { recoveryCodes } = await enable2fa((await signUp()).user.id)
+      const challenge = await auth.login({ email: 'victim@example.com', password: PASSWORD })
+      if (!('requires2FA' in challenge)) throw new Error('expected a challenge')
+      const typed = ` ${recoveryCodes[0]!.toLowerCase()} `
+      const attempts = await Promise.allSettled([1, 2].map(() => auth.useRecoveryCode(challenge.challengeToken, typed)))
+      expect(attempts.map((a) => a.status).sort()).toEqual(['fulfilled', 'rejected'])
+    })
+
     it('reports wrong codes to onFailedLogin so they can be rate limited', async () => {
       const onFailedLogin = vi.fn()
       const { auth, signUp, enable2fa } = setup({ callbacks: { onFailedLogin } })

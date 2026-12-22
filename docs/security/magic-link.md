@@ -1,6 +1,6 @@
 # Magic-Link Login
 
-AuthCore 0.12 adds passwordless email sign-in. Users enter their email, receive a one-time link, click it, and land authenticated. No password required.
+AuthCore supports passwordless email sign-in. Users enter their email, receive a one-time link, click it, and land authenticated. No password required.
 
 ## When to use it
 
@@ -11,8 +11,8 @@ AuthCore 0.12 adds passwordless email sign-in. Users enter their email, receive 
 ## How it works
 
 1. User submits email to `POST /auth/magic-link`. The server **always returns 200** whether the email exists or not — enumeration-safe.
-2. The server upserts a user record (with a sentinel `passwordHash`) and emails a one-time link `${magicLinkUrl}?token=…`. Token TTL: 15 minutes.
-3. User clicks the link, lands on `GET /auth/magic-link/consume?token=…`. Server verifies the token (hashed SHA-256 lookup), deletes the row (single-use), mints a JWT + refresh token.
+2. The server creates the user if needed (unverified, with a sentinel `passwordHash`) and emails a one-time link `${magicLinkUrl}?token=…`. Token TTL: 15 minutes.
+3. User clicks the link, lands on `GET /auth/magic-link/consume?token=…`. Server verifies the token (hashed SHA-256 lookup), deletes the row (single-use), marks the email as verified, mints a JWT + refresh token. If the user has 2FA enabled, they get a [challenge](/security/two-factor) instead.
 4. Cookie mode → server sets the standard 3 cookies and redirects to `magicLinkSuccessRedirect`. API mode → returns `{ user, token, refreshToken }` JSON (or redirects with `#token=…&refreshToken=…` if `magicLinkSuccessRedirect` is set).
 
 The token is the same opaque-32-bytes-then-SHA256-hashed structure used for password reset and email verification. Same security properties: timing-safe lookup, hashed at rest, single-use.
@@ -126,7 +126,7 @@ createAuth({
 
 ## Auto-create vs. login-only
 
-By default magic-link **creates a new user** if no user exists for the email. Clicking the link verifies the email by definition (the link arrived in their inbox), so the new user is created with `emailVerified: true` and the standard sentinel password hash `!MAGIC_LINK_NO_PASSWORD`.
+By default magic-link **creates a new user** if no user exists for the email. Clicking the link verifies the email by definition (the link arrived in their inbox), so it also sets `emailVerified: true`. The new user has the sentinel password hash `!MAGIC_LINK_NO_PASSWORD`.
 
 To make magic-link login-only (refuse unknown emails silently), pass `autoCreate: false` if you're calling `sendMagicLink` directly from `@authcore/core`. Today the framework adapters always use the default; we'll surface this as a config option if there's demand.
 

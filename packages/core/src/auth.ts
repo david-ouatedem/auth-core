@@ -1,5 +1,5 @@
 import type { AuthCoreConfig, FailedLoginReason, OAuthProvider, PublicUser, User } from '@authcore/types'
-import type { output, ZodTypeAny } from 'zod'
+import type { output, ZodType } from 'zod'
 import { AuthError, InvalidTokenError } from './errors.js'
 import { DEFAULT_REFRESH_EXPIRY, parseDurationMs } from './utils/duration.js'
 import { findUserByEmail, normalizeEmail } from './utils/email.js'
@@ -793,10 +793,10 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
   }
 }
 
-function parse<T extends ZodTypeAny>(schema: T, input: unknown): output<T> {
+function parse<T extends ZodType>(schema: T, input: unknown): output<T> {
   const parsed = schema.safeParse(input)
   if (!parsed.success) {
-    throw new AuthError(parsed.error.errors[0]?.message ?? 'Validation failed', 'VALIDATION_ERROR', 400)
+    throw new AuthError(parsed.error.issues[0]?.message ?? 'Validation failed', 'VALIDATION_ERROR', 400)
   }
   return parsed.data
 }

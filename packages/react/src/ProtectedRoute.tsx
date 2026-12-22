@@ -35,7 +35,8 @@ export function ProtectedRoute({
     }
   }, [isLoading, isAuthenticated, onUnauthenticated])
 
-  if (isLoading) return <>{fallback}</>
+  // While signed in, `isLoading` means an operation is running: unmounting would lose the page state.
+  if (isLoading && !isAuthenticated) return <>{fallback}</>
   if (!isAuthenticated) return null
 
   return <>{children}</>

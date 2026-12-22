@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const emailSchema = z.string().trim().email('Invalid email address')
+const emailSchema = z.string().trim().pipe(z.email('Invalid email address'))
 
 const passwordSchema = (minLength: number) =>
   z

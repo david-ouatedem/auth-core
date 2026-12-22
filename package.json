@@ -13,7 +13,7 @@
     "test": "vitest run --reporter=verbose",
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
-    "lint": "pnpm -r exec tsc --noEmit",
+    "lint": "pnpm -r --filter './packages/*' exec tsc --noEmit && pnpm --filter @authcore/prisma-adapter exec tsc --noEmit -p tsconfig.test.json",
     "docs:dev": "pnpm --filter authcore-docs dev",
     "docs:build": "pnpm --filter authcore-docs build",
     "docs:llms": "node scripts/generate-llms.mjs"
@@ -27,7 +27,7 @@
   },
   "engines": {
     "node": ">=18.0.0",
-    "pnpm": ">=8.0.0"
+    "pnpm": ">=10.0.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

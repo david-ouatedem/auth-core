@@ -13,7 +13,7 @@ This is the framework-agnostic engine behind every AuthCore adapter. Pick the en
 | You use | Install |
 |---------|---------|
 | Express | `npm i @authcore/express @authcore/prisma-adapter` |
-| Fastify | `npm i @authcore/fastify @fastify/cookie @authcore/prisma-adapter` |
+| Fastify | `npm i @authcore/fastify @authcore/prisma-adapter` |
 | NestJS | `npm i @authcore/nestjs @authcore/prisma-adapter` |
 | Next.js (App Router) | `npm i @authcore/nextjs @authcore/core @authcore/prisma-adapter` |
 | Anything else / scripts | `npm i @authcore/core @authcore/prisma-adapter` (this package) |
@@ -91,8 +91,13 @@ interface DatabaseAdapter {
   updateUser(id: string, data: Partial<User>): Promise<User>
   createToken(data: CreateTokenInput): Promise<Token>
   findToken(rawToken: string, type: TokenType): Promise<Token | null>
-  deleteToken(id: string): Promise<void>
+  deleteToken(id: string): Promise<boolean> // atomic; true only if this call removed the row
   deleteExpiredTokens(): Promise<void>
+  deleteTokensByUserAndType(userId: string, type: TokenType): Promise<void>
+  findOAuthAccount(provider: string, providerAccountId: string): Promise<OAuthAccount | null>
+  createOAuthAccount(data: CreateOAuthAccountInput): Promise<OAuthAccount>
+  updateOAuthAccount(id: string, data: Partial<OAuthAccount>): Promise<OAuthAccount>
+  deleteOAuthAccountsByUser(userId: string): Promise<void>
 }
 ```
 
