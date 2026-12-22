@@ -33,7 +33,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+          # No registry-url: it makes npm read a config file with a placeholder token instead of
+          # the one changesets/action creates from NPM_TOKEN, and every publish fails with a 404.
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
