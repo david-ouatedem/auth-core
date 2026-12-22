@@ -51,6 +51,19 @@ describe('createAuthMiddleware', () => {
     expect(res.status).toBe(200)
   })
 
+  it('matches prefixes with or without a trailing slash, but not lookalikes', () => {
+    const middleware = createAuthMiddleware({ publicRoutes: ['/', '/api/auth/'] })
+    expect(middleware(req('/api/auth/login')).status).toBe(200)
+    expect(middleware(req('/api/auth')).status).toBe(200)
+    expect(middleware(req('/api/authors')).status).toBe(307)
+    expect(middleware(req('/dashboard')).status).toBe(307)
+  })
+
+  it('never redirects the login page to itself', () => {
+    const middleware = createAuthMiddleware({ loginUrl: '/signin', publicRoutes: ['/'] })
+    expect(middleware(req('/signin')).status).toBe(200)
+  })
+
   it('does NOT add ?next= when returnTo is false', () => {
     const middleware = createAuthMiddleware({
       publicRoutes: ['/login'],

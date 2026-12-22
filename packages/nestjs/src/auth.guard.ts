@@ -2,6 +2,7 @@ import { Injectable, Inject, Optional, UnauthorizedException } from '@nestjs/com
 import type { CanActivate, ExecutionContext } from '@nestjs/common'
 import { Reflector } from '@nestjs/core'
 import type { AuthCore } from '@authcore/core'
+import { DEFAULT_COOKIE_NAME, extractAccessToken } from '@authcore/core'
 import { AUTH_CORE, AUTH_COOKIE_NAME, IS_PUBLIC_KEY } from './constants.js'
 
 /**
@@ -24,7 +25,7 @@ import { AUTH_CORE, AUTH_COOKIE_NAME, IS_PUBLIC_KEY } from './constants.js'
 export class AuthGuard implements CanActivate {
   constructor(
     @Inject(AUTH_CORE) private readonly auth: AuthCore,
-    @Optional() @Inject(AUTH_COOKIE_NAME) private readonly cookieName: string = 'authcore_token',
+    @Optional() @Inject(AUTH_COOKIE_NAME) private readonly cookieName: string = DEFAULT_COOKIE_NAME,
     @Optional() @Inject(Reflector) private readonly reflector?: Reflector,
   ) {}
 
@@ -38,7 +39,7 @@ export class AuthGuard implements CanActivate {
     }
 
     const request = context.switchToHttp().getRequest()
-    const token = this.extractToken(request)
+    const token = extractAccessToken(request.headers, this.cookieName)
 
     if (!token) {
       throw new UnauthorizedException('Authentication required')
@@ -51,16 +52,5 @@ export class AuthGuard implements CanActivate {
 
     request.user = user
     return true
-  }
-
-  private extractToken(request: {
-    headers: Record<string, string | undefined>
-    cookies?: Record<string, string>
-  }): string | null {
-    const authHeader = request.headers['authorization']
-    if (authHeader?.startsWith('Bearer ')) {
-      return authHeader.slice(7)
-    }
-    return request.cookies?.[this.cookieName] ?? null
   }
 }

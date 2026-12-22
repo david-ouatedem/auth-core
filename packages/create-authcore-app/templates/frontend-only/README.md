@@ -10,7 +10,6 @@ A standalone React SPA that connects to any AuthCore-compatible API.
 ## Setup
 
 ```bash
-cp .env.example .env
 # Set VITE_API_URL to your AuthCore API
 
 pnpm install

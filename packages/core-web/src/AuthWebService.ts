@@ -3,6 +3,7 @@ import type {
   AuthResponse,
   AuthWebServiceResponseInterface,
   SignInResult,
+  TwoFactorChallengeResponse,
   TwoFactorSetupResult,
 } from './types/AuthWebService.response.js'
 import type { AuthWebStateInterface } from './types/AuthWebState.interface.js'
@@ -26,6 +27,7 @@ interface ResolvedRoutes {
   logout: string
   me: string
   verifyEmail: string
+  resendVerification: string
   forgotPassword: string
   resetPassword: string
   invite: string
@@ -42,6 +44,23 @@ interface ResolvedRoutes {
   useRecoveryCode: string
 }
 
+const DEFAULT_STORAGE_KEY = 'authcore_token'
+
+/** HTTP status of a failed request, whichever client threw it. Undefined for network failures. */
+function statusOf(error: unknown): number | undefined {
+  const e = error as { statusCode?: number; status?: number; response?: { status?: number } } | null
+  return e?.statusCode ?? e?.status ?? e?.response?.status
+}
+
+function isSessionRejected(error: unknown): boolean {
+  const status = statusOf(error)
+  return status === 401 || status === 403
+}
+
+function isChallenge(raw: unknown): raw is TwoFactorChallengeResponse {
+  return typeof raw === 'object' && raw !== null && (raw as { requires2FA?: unknown }).requires2FA === true
+}
+
 export class AuthWebService<TUser extends PublicUser = PublicUser>
   implements AuthWebServiceResponseInterface<TUser> {
   private state: AuthWebStateInterface<TUser>
@@ -49,30 +68,35 @@ export class AuthWebService<TUser extends PublicUser = PublicUser>
   private client: HttpClient
   private listeners: Set<() => void>
   private transformers: AuthResponseTransformers<TUser>
+  /** Shared by concurrent callers: a refresh token can only be used once. */
+  private pendingRefresh: Promise<AuthResponse<TUser>> | null = null
+  /** Bumped whenever the session changes, so a late failure cannot wipe a newer session. */
+  private sessionVersion = 0
 
   constructor(
     initialState: AuthWebStateInterface<TUser>,
     routes?: AuthWebRoutesInterface,
-    options?: { transformers?: AuthResponseTransformers<TUser>; httpClient?: HttpClient },
+    options?: {
+      transformers?: AuthResponseTransformers<TUser>
+      httpClient?: HttpClient
+      /** Only needed when the server sets a custom `session.cookieName`: `${cookieName}_csrf`. */
+      csrfCookieName?: string
+    },
   ) {
     this.state = initialState
     this.transformers = options?.transformers ?? {}
 
-    if (typeof window !== 'undefined' && this.state.mode === 'api' && this.state.persistSession) {
-      const stored = localStorage.getItem(this.state.storageKey ?? 'authcore_token')
-      if (stored) {
-        this.state.token = stored
-      }
-      const storedRefresh = localStorage.getItem(`${this.state.storageKey ?? 'authcore_token'}_refresh`)
-      if (storedRefresh) {
-        this.state.refreshToken = storedRefresh
-      }
+    this.state = {
+      ...this.state,
+      token: this.readStored(this.tokenKey) ?? this.state.token,
+      refreshToken: this.readStored(this.refreshTokenKey) ?? this.state.refreshToken,
     }
 
     this.client = options?.httpClient ?? createFetchAuthClient({
       baseUrl: initialState.baseUrl,
       mode: initialState.mode,
       getToken: () => this.state.token ?? null,
+      ...(options?.csrfCookieName ? { csrfCookieName: options.csrfCookieName } : {}),
       ...(this.transformers.transformError ? { transformError: this.transformers.transformError } : {}),
     })
 
@@ -82,6 +106,7 @@ export class AuthWebService<TUser extends PublicUser = PublicUser>
       logout: routes?.logout ?? '/logout',
       me: routes?.me ?? '/me',
       verifyEmail: routes?.verifyEmail ?? '/verify-email',
+      resendVerification: routes?.resendVerification ?? '/resend-verification',
       forgotPassword: routes?.forgotPassword ?? '/forgot-password',
       resetPassword: routes?.resetPassword ?? '/reset-password',
       invite: routes?.invite ?? '/invite',
@@ -102,297 +127,94 @@ export class AuthWebService<TUser extends PublicUser = PublicUser>
   }
 
   async signIn({ email, password }: { email: string; password: string }): Promise<SignInResult<TUser>> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      const raw = await this.client.post<unknown>(this.paths.login, { email, password })
-
-      // 2FA challenge: server returns `{ requires2FA: true, challengeToken }`.
-      // Do NOT populate auth state — the user isn't signed in yet.
-      if (raw && typeof raw === 'object' && (raw as { requires2FA?: boolean }).requires2FA) {
-        return raw as { requires2FA: true; challengeToken: string }
-      }
-
-      const response = this.transformers.transformAuthResponse
-        ? this.transformers.transformAuthResponse(raw)
-        : (raw as AuthResponse<TUser>)
-      this.state = {
-        ...this.state,
-        user: response.user,
-        token: response.token ?? '',
-        refreshToken: response.refreshToken ?? null,
-        isAuthenticated: true,
-        isLoading: false,
-      }
-      this.setToken(response.token ?? null)
-      this.setRefreshToken(response.refreshToken ?? null)
-      this.notifyListeners()
-      return response
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
-  }
-
-  async setupTwoFactor(): Promise<TwoFactorSetupResult> {
-    return this.client.post<TwoFactorSetupResult>(this.paths.setupTwoFactor, {})
-  }
-
-  async enableTwoFactor(code: string): Promise<void> {
-    await this.client.post(this.paths.enableTwoFactor, { code })
-  }
-
-  async disableTwoFactor(password: string): Promise<void> {
-    await this.client.post(this.paths.disableTwoFactor, { password })
-  }
-
-  async verifyTwoFactor(challengeToken: string, code: string): Promise<AuthResponse<TUser>> {
-    const raw = await this.client.post<unknown>(this.paths.verifyTwoFactor, {
-      challengeToken,
-      code,
-    })
-    return this.applySessionResponse(raw)
-  }
-
-  async useRecoveryCode(challengeToken: string, code: string): Promise<AuthResponse<TUser>> {
-    const raw = await this.client.post<unknown>(this.paths.useRecoveryCode, {
-      challengeToken,
-      code,
-    })
-    return this.applySessionResponse(raw)
-  }
-
-  /**
-   * Shared helper: take a raw server response that we know is a full session
-   * (post-2FA verify or recovery), populate auth state, and return it.
-   */
-  private applySessionResponse(raw: unknown): AuthResponse<TUser> {
-    const response = this.transformers.transformAuthResponse
-      ? this.transformers.transformAuthResponse(raw)
-      : (raw as AuthResponse<TUser>)
-    this.state = {
-      ...this.state,
-      user: response.user,
-      token: response.token ?? '',
-      refreshToken: response.refreshToken ?? null,
-      isAuthenticated: true,
-    }
-    this.setToken(response.token ?? null)
-    this.setRefreshToken(response.refreshToken ?? null)
-    this.notifyListeners()
-    return response
+    return this.track(async () =>
+      this.applySignInResult(await this.client.post<unknown>(this.paths.login, { email, password })),
+    )
   }
 
   async signUp({ email, password }: { email: string; password: string }): Promise<AuthResponse<TUser>> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      const raw = await this.client.post<unknown>(this.paths.register, { email, password })
-      const response = this.transformers.transformAuthResponse
-        ? this.transformers.transformAuthResponse(raw)
-        : raw as AuthResponse<TUser>
-      this.state = {
-        ...this.state,
-        user: response.user,
-        token: response.token ?? '',
-        refreshToken: response.refreshToken ?? null,
-        isAuthenticated: true,
-        isLoading: false,
-      }
-      this.setToken(response.token ?? null)
-      this.setRefreshToken(response.refreshToken ?? null)
-      this.notifyListeners()
-      return response
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+    return this.track(async () =>
+      this.applySession(await this.client.post<unknown>(this.paths.register, { email, password })),
+    )
   }
 
   async signOut(): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      // Send refresh token in body so the server can revoke it (api mode);
-      // cookie-mode clients send the cookie automatically.
-      const body = this.state.refreshToken ? { refreshToken: this.state.refreshToken } : undefined
-      await this.client.post(this.paths.logout, body)
-      this.state = {
-        ...this.state,
-        user: null,
-        token: '',
-        refreshToken: null,
-        isAuthenticated: false,
-        isLoading: false,
+    return this.track(async () => {
+      try {
+        await this.client.post(this.paths.logout, this.refreshTokenBody())
+      } catch (error) {
+        // Forgetting the tokens signs out in api mode. In cookie mode only the server can.
+        if (this.state.mode === 'api') this.clearSession()
+        throw error
       }
-      this.setToken(null)
-      this.setRefreshToken(null)
-      this.notifyListeners()
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      this.notifyListeners()
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+      this.clearSession()
+    })
   }
 
   async verifyEmail(token: string): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
+    await this.track(() => this.client.post(this.paths.verifyEmail, { token }))
+  }
 
-      await this.client.post(this.paths.verifyEmail, { token })
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+  async resendVerification(email: string): Promise<void> {
+    await this.track(() => this.client.post(this.paths.resendVerification, { email }))
   }
 
   async forgotPassword(email: string): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      await this.client.post(this.paths.forgotPassword, { email })
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+    await this.track(() => this.client.post(this.paths.forgotPassword, { email }))
   }
 
   async resetPassword(token: string, password: string): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      await this.client.post(this.paths.resetPassword, { token, password })
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+    await this.track(() => this.client.post(this.paths.resetPassword, { token, password }))
   }
 
   async invite(email: string, role?: string): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      await this.client.post(this.paths.invite, { email, role })
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+    await this.track(() => this.authenticated(() => this.client.post(this.paths.invite, { email, role })))
   }
 
   async acceptInvitation(token: string, password: string): Promise<AuthResponse<TUser>> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
+    return this.track(async () =>
+      this.applySession(await this.client.post<unknown>(this.paths.acceptInvitation, { token, password })),
+    )
+  }
 
-      const raw = await this.client.post<unknown>(
-        this.paths.acceptInvitation,
-        { token, password },
-      )
-      const response = this.transformers.transformAuthResponse
-        ? this.transformers.transformAuthResponse(raw)
-        : raw as AuthResponse<TUser>
-      this.state = {
-        ...this.state,
-        user: response.user,
-        token: response.token ?? '',
-        refreshToken: response.refreshToken ?? null,
-        isAuthenticated: true,
-        isLoading: false,
-      }
-      this.setToken(response.token ?? null)
-      this.setRefreshToken(response.refreshToken ?? null)
-      this.notifyListeners()
-      return response
-    } catch (error) {
-      this.state = { ...this.state, error: error instanceof Error ? error.message : 'Unknown error' }
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
+  async setupTwoFactor(): Promise<TwoFactorSetupResult> {
+    return this.authenticated(() => this.client.post<TwoFactorSetupResult>(this.paths.setupTwoFactor, {}))
+  }
+
+  async enableTwoFactor(code: string): Promise<void> {
+    await this.authenticated(() => this.client.post(this.paths.enableTwoFactor, { code }))
+  }
+
+  async disableTwoFactor(password: string): Promise<void> {
+    await this.authenticated(() => this.client.post(this.paths.disableTwoFactor, { password }))
+  }
+
+  async verifyTwoFactor(challengeToken: string, code: string): Promise<AuthResponse<TUser>> {
+    return this.applySession(
+      await this.client.post<unknown>(this.paths.verifyTwoFactor, { challengeToken, code }),
+    )
+  }
+
+  async useRecoveryCode(challengeToken: string, code: string): Promise<AuthResponse<TUser>> {
+    return this.applySession(
+      await this.client.post<unknown>(this.paths.useRecoveryCode, { challengeToken, code }),
+    )
   }
 
   async refresh(): Promise<AuthResponse<TUser>> {
-    try {
-      // In cookie mode the browser carries the refresh token; in api mode we send it in the body.
-      const body = this.state.refreshToken ? { refreshToken: this.state.refreshToken } : undefined
-      const raw = await this.client.post<unknown>(this.paths.refresh, body)
-      const response = this.transformers.transformAuthResponse
-        ? this.transformers.transformAuthResponse(raw)
-        : raw as AuthResponse<TUser>
-      this.state = {
-        ...this.state,
-        user: response.user,
-        token: response.token ?? '',
-        refreshToken: response.refreshToken ?? null,
-        isAuthenticated: true,
-      }
-      this.setToken(response.token ?? null)
-      this.setRefreshToken(response.refreshToken ?? null)
-      this.notifyListeners()
-      return response
-    } catch (error) {
-      // Refresh failure = client must re-authenticate. Clear state.
-      this.state = {
-        ...this.state,
-        user: null,
-        token: '',
-        refreshToken: null,
-        isAuthenticated: false,
-        error: error instanceof Error ? error.message : 'Refresh failed',
-      }
-      this.setToken(null)
-      this.setRefreshToken(null)
-      this.notifyListeners()
-      throw error
-    }
+    this.pendingRefresh ??= this.exclusively(() => this.rotateSession()).finally(() => {
+      this.pendingRefresh = null
+    })
+    return this.pendingRefresh
   }
 
   async revokeSession(): Promise<void> {
     try {
-      const body = this.state.refreshToken ? { refreshToken: this.state.refreshToken } : undefined
-      await this.client.post(this.paths.revoke, body)
+      await this.client.post(this.paths.revoke, this.refreshTokenBody())
     } catch {
       // Best-effort
     }
-    this.state = {
-      ...this.state,
-      user: null,
-      token: '',
-      refreshToken: null,
-      isAuthenticated: false,
-    }
-    this.setToken(null)
-    this.setRefreshToken(null)
-    this.notifyListeners()
+    this.clearSession()
   }
 
   oauthStartUrl(providerId: string): string {
@@ -405,140 +227,45 @@ export class AuthWebService<TUser extends PublicUser = PublicUser>
     window.location.href = this.oauthStartUrl(providerId)
   }
 
-  async handleOAuthCallback(): Promise<void> {
+  async handleOAuthCallback(): Promise<TwoFactorChallengeResponse | void> {
     if (typeof window === 'undefined') return
-
-    // API mode: server may have redirected with #token=...&refreshToken=... fragment.
-    if (this.state.mode === 'api' && window.location.hash.length > 1) {
-      const fragment = window.location.hash.slice(1)
-      const params = new URLSearchParams(fragment)
-      const token = params.get('token')
-      const refreshToken = params.get('refreshToken')
-      if (token) {
-        this.state = {
-          ...this.state,
-          token,
-          refreshToken: refreshToken ?? null,
-          isAuthenticated: true,
-        }
-        this.setToken(token)
-        this.setRefreshToken(refreshToken)
-        // Strip the fragment so the token isn't sitting in history/the address bar.
-        const url = new URL(window.location.href)
-        url.hash = ''
-        window.history.replaceState({}, '', url.toString())
-      }
-    }
-    // Both modes: fetch /me to populate the user.
-    await this.refreshUser()
+    return this.readFragment() ?? this.refreshUser()
   }
 
   async signInWithMagicLink(email: string): Promise<void> {
     await this.client.post(this.paths.sendMagicLink, { email })
   }
 
-  async handleMagicLinkCallback(): Promise<void> {
+  async handleMagicLinkCallback(): Promise<TwoFactorChallengeResponse | void> {
     if (typeof window === 'undefined') return
 
     const url = new URL(window.location.href)
-    const queryToken = url.searchParams.get('token')
+    const token = url.searchParams.get('token')
+    if (!token) return this.readFragment() ?? this.refreshUser()
 
-    // Case A: user clicked the email link directly — token is in ?token=…
-    // and we need to exchange it via the server.
-    if (queryToken) {
-      const raw = await this.client.get<unknown>(
-        `${this.paths.consumeMagicLink}?token=${encodeURIComponent(queryToken)}`,
-      )
-      const response = this.transformers.transformAuthResponse
-        ? this.transformers.transformAuthResponse(raw)
-        : (raw as AuthResponse<TUser>)
-      this.state = {
-        ...this.state,
-        user: response.user,
-        token: response.token ?? '',
-        refreshToken: response.refreshToken ?? null,
-        isAuthenticated: true,
-      }
-      this.setToken(response.token ?? null)
-      this.setRefreshToken(response.refreshToken ?? null)
-      // Strip ?token= from the URL so it doesn't sit in browser history.
-      url.searchParams.delete('token')
-      window.history.replaceState({}, '', url.toString())
-      this.notifyListeners()
-      return
-    }
+    // The token is single-use: keep it out of the browser history whatever happens next.
+    url.searchParams.delete('token')
+    window.history.replaceState({}, '', url.toString())
 
-    // Case B: server already consumed the token and redirected us here with
-    // tokens in the fragment (api mode + magicLinkSuccessRedirect).
-    if (this.state.mode === 'api' && window.location.hash.length > 1) {
-      const fragment = window.location.hash.slice(1)
-      const params = new URLSearchParams(fragment)
-      const token = params.get('token')
-      const refreshToken = params.get('refreshToken')
-      if (token) {
-        this.state = {
-          ...this.state,
-          token,
-          refreshToken: refreshToken ?? null,
-          isAuthenticated: true,
-        }
-        this.setToken(token)
-        this.setRefreshToken(refreshToken)
-        url.hash = ''
-        window.history.replaceState({}, '', url.toString())
-      }
-    }
-
-    // Both modes: populate the user.
-    await this.refreshUser()
+    const result = this.applySignInResult(
+      await this.client.get<unknown>(`${this.paths.consumeMagicLink}?token=${encodeURIComponent(token)}`),
+    )
+    if (isChallenge(result)) return result
   }
 
   async refreshUser(): Promise<void> {
-    try {
-      this.state = { ...this.state, isLoading: true }
-      this.notifyListeners()
-
-      const raw = await this.client.get<unknown>(this.paths.me)
-      const user = this.transformers.transformUser
-        ? this.transformers.transformUser(raw)
-        : raw as TUser
-      this.state = { ...this.state, user, isLoading: false, isAuthenticated: true }
-      this.notifyListeners()
-    } catch (error) {
-      this.state = {
-        ...this.state,
-        error: error instanceof Error ? error.message : 'Unknown error',
-        user: null,
-        isAuthenticated: false,
+    return this.track(async () => {
+      const version = this.sessionVersion
+      try {
+        const raw = await this.authenticated(() => this.client.get<unknown>(this.paths.me))
+        const user = this.transformers.transformUser ? this.transformers.transformUser(raw) : (raw as TUser)
+        this.setState({ user, isAuthenticated: true })
+      } catch (error) {
+        // Being offline is not being signed out: only drop the session if the server refused it.
+        if (isSessionRejected(error) && version === this.sessionVersion) this.clearSession()
+        throw error
       }
-      this.setToken(null)
-      this.notifyListeners()
-      throw error
-    } finally {
-      this.state = { ...this.state, isLoading: false }
-      this.notifyListeners()
-    }
-  }
-
-  private setToken = (token: string | null) => {
-    if (this.state.mode === 'api' && this.state.persistSession) {
-      if (token) {
-        localStorage.setItem(this.state.storageKey, token)
-      } else {
-        localStorage.removeItem(this.state.storageKey)
-      }
-    }
-  }
-
-  private setRefreshToken = (refreshToken: string | null) => {
-    if (this.state.mode === 'api' && this.state.persistSession) {
-      const key = `${this.state.storageKey}_refresh`
-      if (refreshToken) {
-        localStorage.setItem(key, refreshToken)
-      } else {
-        localStorage.removeItem(key)
-      }
-    }
+    })
   }
 
   getState() {
@@ -553,6 +280,145 @@ export class AuthWebService<TUser extends PublicUser = PublicUser>
   }
 
   notifyListeners() {
-    this.listeners.forEach(listener => listener())
+    this.listeners.forEach((listener) => listener())
+  }
+
+  // --- internals ---
+
+  private setState(patch: Partial<AuthWebStateInterface<TUser>>): void {
+    this.state = { ...this.state, ...patch }
+    this.notifyListeners()
+  }
+
+  /** Reflect an operation in `isLoading` and `error`. */
+  private async track<T>(operation: () => Promise<T>): Promise<T> {
+    this.setState({ isLoading: true, error: null })
+    try {
+      return await operation()
+    } catch (error) {
+      this.setState({ error: error instanceof Error ? error.message : 'Unknown error' })
+      throw error
+    } finally {
+      this.setState({ isLoading: false })
+    }
+  }
+
+  /** Run a request that needs a session, renewing an expired access token once. */
+  private async authenticated<T>(request: () => Promise<T>): Promise<T> {
+    try {
+      return await request()
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      const expired = statusOf(error) === 401 && code !== 'INVALID_CREDENTIALS'
+      if (!expired || (this.state.mode === 'api' && !this.state.refreshToken)) throw error
+      try {
+        await this.refresh()
+      } catch (refreshError) {
+        // The original error is the relevant one unless the refresh failed for lack of a server.
+        throw (statusOf(refreshError) ?? 500) < 500 ? error : refreshError
+      }
+      return request()
+    }
+  }
+
+  private async rotateSession(): Promise<AuthResponse<TUser>> {
+    // Another tab may have rotated the tokens since this one loaded them.
+    const stored = this.readStored(this.refreshTokenKey)
+    if (stored) this.state = { ...this.state, refreshToken: stored }
+
+    const version = this.sessionVersion
+    try {
+      return this.applySession(await this.client.post<unknown>(this.paths.refresh, this.refreshTokenBody()))
+    } catch (error) {
+      if (isSessionRejected(error) && version === this.sessionVersion) this.clearSession()
+      this.setState({ error: error instanceof Error ? error.message : 'Refresh failed' })
+      throw error
+    }
+  }
+
+  /** Serialize across tabs where the browser supports it. */
+  private exclusively<T>(operation: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+    return locks ? (locks.request(`${this.tokenKey}_refresh`, operation) as Promise<T>) : operation()
+  }
+
+  private applySignInResult(raw: unknown): SignInResult<TUser> {
+    return isChallenge(raw) ? raw : this.applySession(raw)
+  }
+
+  private applySession(raw: unknown): AuthResponse<TUser> {
+    const response = this.transformers.transformAuthResponse
+      ? this.transformers.transformAuthResponse(raw)
+      : (raw as AuthResponse<TUser>)
+    this.storeTokens(response.token ?? null, response.refreshToken ?? null)
+    this.setState({ user: response.user, isAuthenticated: true, error: null })
+    return response
+  }
+
+  private clearSession(): void {
+    this.storeTokens(null, null)
+    this.setState({ user: null, isAuthenticated: false })
+  }
+
+  private storeTokens(token: string | null, refreshToken: string | null): void {
+    this.sessionVersion++
+    this.state = { ...this.state, token: token ?? '', refreshToken }
+    this.writeStored(this.tokenKey, token)
+    this.writeStored(this.refreshTokenKey, refreshToken)
+  }
+
+  /**
+   * Take what the server left in the URL fragment after a redirect: either tokens (api mode),
+   * which are stored, or a 2FA challenge, which is returned.
+   */
+  private readFragment(): TwoFactorChallengeResponse | null {
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    const token = params.get('token')
+    const challengeToken = params.get('requires2FA') === 'true' ? params.get('challengeToken') : null
+    if (!token && !challengeToken) return null
+
+    const url = new URL(window.location.href)
+    url.hash = ''
+    window.history.replaceState({}, '', url.toString())
+
+    if (challengeToken) return { requires2FA: true, challengeToken }
+    if (this.state.mode === 'api') this.storeTokens(token, params.get('refreshToken'))
+    return null
+  }
+
+  private refreshTokenBody(): { refreshToken: string } | undefined {
+    // In cookie mode the browser sends the httpOnly cookie instead.
+    return this.state.refreshToken ? { refreshToken: this.state.refreshToken } : undefined
+  }
+
+  private get tokenKey(): string {
+    return this.state.storageKey ?? DEFAULT_STORAGE_KEY
+  }
+
+  private get refreshTokenKey(): string {
+    return `${this.tokenKey}_refresh`
+  }
+
+  private get usesStorage(): boolean {
+    return typeof window !== 'undefined' && this.state.mode === 'api' && this.state.persistSession
+  }
+
+  private readStored(key: string): string | null {
+    if (!this.usesStorage) return null
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return null
+    }
+  }
+
+  private writeStored(key: string, value: string | null): void {
+    if (!this.usesStorage) return
+    try {
+      if (value) localStorage.setItem(key, value)
+      else localStorage.removeItem(key)
+    } catch {
+      // Storage can be full or blocked: the session then lasts as long as the page.
+    }
   }
 }

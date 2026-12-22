@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,18 +25,33 @@ export async function scaffold(options: ScaffoldOptions): Promise<void> {
   // Recursively copy template to target
   await copyDir(templateDir, targetDir)
 
-  // Rename _gitignore to .gitignore
-  const gitignorePath = path.join(targetDir, '_gitignore')
-  const gitignoreExists = await fs.access(gitignorePath).then(() => true).catch(() => false)
-  if (gitignoreExists) {
-    await fs.rename(gitignorePath, path.join(targetDir, '.gitignore'))
-  }
+  const { version } = JSON.parse(
+    await fs.readFile(path.resolve(__dirname, '..', 'package.json'), 'utf-8'),
+  ) as { version: string }
+  await finalize(targetDir, version)
 
-  // Also rename nested _gitignore files (api-only and monorepo have subdirs)
-  await renameGitignoreRecursive(targetDir)
-
-  // Update project name in root package.json
   await updatePackageName(targetDir, name)
+}
+
+/** Turn copied template files into project files. */
+async function finalize(dir: string, version: string): Promise<void> {
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      await finalize(file, version)
+    } else if (entry.name === '_gitignore') {
+      // npm drops `.gitignore` files from published packages.
+      await fs.rename(file, path.join(dir, '.gitignore'))
+    } else if (entry.name === '.env.example') {
+      const example = await fs.readFile(file, 'utf-8')
+      const secret = randomBytes(32).toString('hex')
+      await fs.writeFile(path.join(dir, '.env'), example.replace('AUTH_SECRET=""', `AUTH_SECRET="${secret}"`))
+    } else if (entry.name === 'package.json') {
+      // Every AuthCore package is released together with this CLI, under the same version.
+      const manifest = await fs.readFile(file, 'utf-8')
+      await fs.writeFile(file, manifest.replace(/("@authcore\/[\w-]+": )"latest"/g, `$1"^${version}"`))
+    }
+  }
 }
 
 async function copyDir(src: string, dest: string): Promise<void> {
@@ -48,21 +64,6 @@ async function copyDir(src: string, dest: string): Promise<void> {
       await copyDir(srcPath, destPath)
     } else {
       await fs.copyFile(srcPath, destPath)
-    }
-  }
-}
-
-async function renameGitignoreRecursive(dir: string): Promise<void> {
-  const entries = await fs.readdir(dir, { withFileTypes: true })
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      const subDir = path.join(dir, entry.name)
-      const gitignorePath = path.join(subDir, '_gitignore')
-      const exists = await fs.access(gitignorePath).then(() => true).catch(() => false)
-      if (exists) {
-        await fs.rename(gitignorePath, path.join(subDir, '.gitignore'))
-      }
-      await renameGitignoreRecursive(subDir)
     }
   }
 }

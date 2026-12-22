@@ -5,6 +5,7 @@ import type {
   AuthResponse,
   AuthResponseTransformers,
   SignInResult,
+  TwoFactorChallengeResponse,
   TwoFactorSetupResult,
 } from '@authcore/core-web'
 import type { PublicUser } from '@authcore/types'
@@ -24,6 +25,8 @@ export interface AuthContextValue<TUser extends PublicUser = PublicUser> {
   signIn(email: string, password: string): Promise<SignInResult<TUser>>
   signOut(): Promise<void>
   verifyEmail(token: string): Promise<void>
+  /** Ask for a new verification email. Resolves whether or not the account exists. */
+  resendVerification(email: string): Promise<void>
   forgotPassword(email: string): Promise<void>
   resetPassword(token: string, password: string): Promise<void>
   invite(email: string, role?: string): Promise<void>
@@ -40,8 +43,9 @@ export interface AuthContextValue<TUser extends PublicUser = PublicUser> {
   /**
    * Handle the OAuth callback on the landing page the server redirected to.
    * In cookie mode fetches `/me`. In api mode reads the token from the URL fragment.
+   * Resolves to a 2FA challenge when the account has it enabled.
    */
-  handleOAuthCallback(): Promise<void>
+  handleOAuthCallback(): Promise<TwoFactorChallengeResponse | void>
   /**
    * Start a passwordless sign-in by sending a magic-link email. Resolves
    * successfully whether the email exists or not (enumeration-safe).
@@ -51,8 +55,9 @@ export interface AuthContextValue<TUser extends PublicUser = PublicUser> {
    * Handle the magic-link landing page. Exchanges `?token=…` for a session
    * via the server (when present), or reads `#token=…&refreshToken=…` from
    * the fragment (api-mode redirect), then populates auth state.
+   * Resolves to a 2FA challenge when the account has it enabled.
    */
-  handleMagicLinkCallback(): Promise<void>
+  handleMagicLinkCallback(): Promise<TwoFactorChallengeResponse | void>
   /** Begin 2FA enrollment. Returns secret + otpauth URL + 10 recovery codes. */
   setupTwoFactor(): Promise<TwoFactorSetupResult>
   /** Confirm 2FA enrollment by verifying the first authenticator code. */
@@ -74,6 +79,8 @@ export interface AuthProviderProps<TUser extends PublicUser = PublicUser> {
   mode?: 'api' | 'cookie'
   storageKey?: string
   persistSession?: boolean
+  /** Only needed when the server sets a custom `session.cookieName`: `${cookieName}_csrf`. */
+  csrfCookieName?: string
   routes?: AuthWebRoutesInterface
   children: React.ReactNode
   /**
@@ -104,6 +111,7 @@ export function AuthProvider<TUser extends PublicUser = PublicUser>({
   mode = 'api',
   storageKey = 'authcore_token',
   persistSession = true,
+  csrfCookieName,
   routes,
   children,
   transformAuthResponse,
@@ -111,6 +119,8 @@ export function AuthProvider<TUser extends PublicUser = PublicUser>({
   transformError,
   httpClient,
 }: AuthProviderProps<TUser>) {
+  // Compared by value, so that `routes={{ … }}` inline does not reset the session on every render.
+  const routesKey = JSON.stringify(routes)
   const service = useMemo(
     () =>
       new AuthWebService<TUser>(
@@ -129,6 +139,7 @@ export function AuthProvider<TUser extends PublicUser = PublicUser>({
         routes,
         {
           ...(httpClient ? { httpClient } : {}),
+          ...(csrfCookieName ? { csrfCookieName } : {}),
           transformers: {
             ...(transformAuthResponse ? { transformAuthResponse } : {}),
             ...(transformUser ? { transformUser } : {}),
@@ -137,7 +148,7 @@ export function AuthProvider<TUser extends PublicUser = PublicUser>({
         },
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [baseUrl, mode, storageKey, persistSession, routes],
+    [baseUrl, mode, storageKey, persistSession, csrfCookieName, routesKey],
   )
 
   const state = useSyncExternalStore(
@@ -163,6 +174,7 @@ export function AuthProvider<TUser extends PublicUser = PublicUser>({
     signIn: (email, password) => service.signIn({ email, password }),
     signOut: () => service.signOut(),
     verifyEmail: (token) => service.verifyEmail(token),
+    resendVerification: (email) => service.resendVerification(email),
     forgotPassword: (email) => service.forgotPassword(email),
     resetPassword: (token, password) => service.resetPassword(token, password),
     invite: (email, role) => service.invite(email, role),

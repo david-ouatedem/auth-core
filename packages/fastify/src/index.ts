@@ -50,12 +50,10 @@ export interface FastifyAuth {
  * @example
  * ```ts
  * import Fastify from 'fastify'
- * import cookie from '@fastify/cookie'
  * import { createAuth } from '@authcore/fastify'
  * import { prismaAdapter } from '@authcore/prisma-adapter'
  *
  * const app = Fastify()
- * await app.register(cookie)
  *
  * const auth = createAuth({
  *   db: prismaAdapter(prisma),
@@ -73,30 +71,32 @@ export interface FastifyAuth {
  */
 export function createAuth(config: AuthCoreConfig): FastifyAuth {
   const core = createCoreAuth(config)
-  const cookieName = core.config.session.cookieName ?? 'authcore_token'
+  let cookieName = core.config.session.cookieName ?? 'authcore_token'
 
   return {
     plugin(pluginConfig?: PluginConfig) {
+      // Guards must read the same cookie the routes write.
+      cookieName = pluginConfig?.cookieName ?? cookieName
       return createAuthPlugin(core, pluginConfig)
     },
 
     authRequired() {
-      return createAuthRequired(core, cookieName) as preHandlerHookHandler
+      return (async (request, reply) => createAuthRequired(core, cookieName)(request, reply)) as preHandlerHookHandler
     },
 
     authOptional() {
-      return createAuthOptional(core, cookieName) as preHandlerHookHandler
+      return (async (request) => createAuthOptional(core, cookieName)(request)) as preHandlerHookHandler
     },
 
     requireRole(...roles: string[]) {
       return ((request, reply, done) => {
         const user = request.user
         if (!user) {
-          void reply.code(401).send({ error: 'Authentication required' })
+          void reply.code(401).send({ error: 'Authentication required', code: 'UNAUTHORIZED' })
           return
         }
         if (!roles.includes(user.role)) {
-          void reply.code(403).send({ error: 'Insufficient permissions' })
+          void reply.code(403).send({ error: 'Insufficient permissions', code: 'FORBIDDEN' })
           return
         }
         done()

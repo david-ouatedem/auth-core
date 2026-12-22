@@ -4,15 +4,13 @@ Express backend + React frontend in a single project, using cookie-based auth.
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 20.11+
 - PostgreSQL (or Docker)
 
 ## Setup
 
 ```bash
-cp .env.example .env
-# Edit .env with your DATABASE_URL and AUTH_SECRET
-
+# server/.env was created with a random AUTH_SECRET: set DATABASE_URL in it
 cd server && pnpm install && npx prisma db push && cd ..
 cd client && pnpm install && cd ..
 ```

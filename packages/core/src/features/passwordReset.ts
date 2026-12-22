@@ -1,5 +1,8 @@
-import type { DatabaseAdapter, EmailAdapter, EmailTemplate, Token } from '@authcore/types'
+import type { DatabaseAdapter, EmailAdapter, EmailTemplate, User } from '@authcore/types'
+import { InvalidTokenError } from '../errors.js'
+import { consumeToken } from './consumeToken.js'
 import { generateOpaqueToken, hashToken } from '../utils/token.js'
+import { findUserByEmail } from '../utils/email.js'
 import { hashPassword } from '../utils/password.js'
 import { defaultResetPasswordTemplate } from './templates.js'
 
@@ -22,7 +25,7 @@ export async function createPasswordReset(params: {
   const { email, db, emailProvider, from, resetUrl, template = defaultResetPasswordTemplate } = params
 
   // Always returns 200 — do not reveal whether the email exists
-  const user = await db.findUserByEmail(email)
+  const user = await findUserByEmail(db, email)
   if (!user) return
 
   const rawToken = generateOpaqueToken()
@@ -36,11 +39,11 @@ export async function createPasswordReset(params: {
   })
 
   const link = `${resetUrl}?token=${rawToken}`
-  const rendered = template({ email, link, ttlHours: PASSWORD_RESET_TTL_HOURS })
+  const rendered = template({ email: user.email, link, ttlHours: PASSWORD_RESET_TTL_HOURS })
 
   await emailProvider.send({
     from,
-    to: email,
+    to: user.email,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
@@ -50,6 +53,8 @@ export async function createPasswordReset(params: {
 /**
  * Complete a password reset using the raw token from the reset email.
  *
+ * Ends every session, and marks the email as verified since the link proves ownership.
+ *
  * @throws Error if the token is invalid or expired
  */
 export async function resetPassword(params: {
@@ -57,21 +62,24 @@ export async function resetPassword(params: {
   newPassword: string
   db: DatabaseAdapter
   saltRounds?: number
-}): Promise<void> {
+}): Promise<User> {
   const { rawToken, newPassword, db, saltRounds } = params
 
-  const tokenRecord: Token | null = await db.findToken(rawToken, 'PASSWORD_RESET')
-
-  if (!tokenRecord) {
-    throw new Error('Invalid or expired reset token')
-  }
-
-  if (tokenRecord.expiresAt < new Date()) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired reset token')
-  }
+  const tokenRecord = await consumeToken({
+    rawToken,
+    type: 'PASSWORD_RESET',
+    db,
+    errorMessage: 'Invalid or expired reset token',
+  })
 
   const passwordHash = await hashPassword(newPassword, saltRounds)
-  await db.updateUser(tokenRecord.userId, { passwordHash })
-  await db.deleteToken(tokenRecord.id)
+  const user = await db.findUserById(tokenRecord.userId)
+  if (!user) throw new InvalidTokenError('Invalid or expired reset token')
+
+  // Links added before the email was verified may belong to someone else.
+  if (!user.emailVerified) await db.deleteOAuthAccountsByUser(user.id)
+  const updated = await db.updateUser(user.id, { passwordHash, emailVerified: true })
+  await db.deleteTokensByUserAndType(user.id, 'PASSWORD_RESET')
+  await db.deleteTokensByUserAndType(user.id, 'REFRESH')
+  return updated
 }

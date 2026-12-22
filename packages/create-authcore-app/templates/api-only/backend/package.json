@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx src/index.ts",
+    "dev": "tsx --env-file=.env src/index.ts",
     "db:push": "prisma db push"
   },
   "dependencies": {
-    "@authcore/express": "^0.7.0",
-    "@authcore/prisma-adapter": "^0.7.0",
+    "@authcore/express": "latest",
+    "@authcore/prisma-adapter": "latest",
     "@prisma/client": "^5.22.0",
     "cors": "^2.8.5",
     "express": "^4.21.0"
@@ -18,5 +18,8 @@
     "@types/express": "^4.17.21",
     "prisma": "^5.22.0",
     "tsx": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=20.11"
   }
 }

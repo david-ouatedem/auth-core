@@ -3,7 +3,7 @@
 ## What This Project Is
 
 AuthCore is a Devise-inspired, framework-agnostic authentication library for the JS ecosystem.
-It is a **pnpm monorepo** containing 11 npm packages plus three scaffold templates, a VitePress docs site, and three example apps.
+It is a **pnpm monorepo** (pnpm 11) containing 13 packages under `packages/` (all released together under one version via Changesets), three scaffold templates, a VitePress docs site, and four example apps.
 
 ## Package Dependency Graph
 
@@ -13,11 +13,13 @@ It is a **pnpm monorepo** containing 11 npm packages plus three scaffold templat
     ├── @authcore/core         (server core — bcryptjs, jsonwebtoken, zod)
     │       ↑
     │       ├── @authcore/prisma-adapter      (peerDep: @prisma/client)
+    │       ├── @authcore/drizzle-adapter     (peerDep: drizzle-orm >=0.30 <0.46; Postgres + SQLite)
     │       ├── @authcore/resend-adapter      (dep: resend)
     │       ├── @authcore/nodemailer-adapter  (dep: nodemailer)
     │       ├── @authcore/express             (peerDep: express)
-    │       ├── @authcore/fastify             (peerDep: fastify, @fastify/cookie)
-    │       └── @authcore/nestjs              (peerDeps: @nestjs/common, @nestjs/core, reflect-metadata)
+    │       ├── @authcore/fastify             (peerDep: fastify)
+    │       ├── @authcore/nestjs              (peerDeps: @nestjs/common, @nestjs/core, reflect-metadata)
+    │       └── @authcore/nextjs              (peerDeps: next ^13.4 to ^16, react; App Router handler + middleware)
     │
     └── @authcore/core-web     (framework-agnostic web auth service, native fetch only)
             ↑
@@ -32,20 +34,23 @@ create-authcore-app           (CLI scaffolder; standalone)
 auth-core/
 ├── packages/
 │   ├── types/              @authcore/types — User, Token, adapter interfaces, AuthCoreConfig, SessionConfig
-│   ├── core/               @authcore/core — createAuth factory, features (emailVerification, passwordReset, invitation)
+│   ├── core/               @authcore/core — createAuth factory, http.ts (HTTP behaviour shared by every framework adapter), features (emailVerification, passwordReset, invitation, magicLink, twoFactor, oauth, refresh, templates)
 │   ├── core-web/           @authcore/core-web — AuthWebService class for browser auth (api/cookie modes)
 │   ├── prisma-adapter/     @authcore/prisma-adapter — Prisma DatabaseAdapter (supports Prisma 5 and 6)
+│   ├── drizzle-adapter/    @authcore/drizzle-adapter — Drizzle DatabaseAdapter (pg/ and sqlite/ variants)
 │   ├── resend-adapter/     @authcore/resend-adapter — Resend EmailAdapter
 │   ├── nodemailer-adapter/ @authcore/nodemailer-adapter — SMTP EmailAdapter via nodemailer
 │   ├── express/            @authcore/express — Express Router + middleware (Bearer or cookie)
 │   ├── fastify/            @authcore/fastify — Fastify plugin + preHandler hooks
 │   ├── nestjs/             @authcore/nestjs — Dynamic module, AuthGuard, RolesGuard, decorators
+│   ├── nextjs/             @authcore/nextjs — App Router route handler, createAuthMiddleware (cookie-presence check), server/client helpers
 │   ├── react/              @authcore/react — AuthProvider, useAuth, ProtectedRoute, useRole/useHasRole
 │   └── create-authcore-app/ CLI: scaffolds api-only, monorepo, or frontend-only templates
 ├── docs/                   VitePress site (deployed to GitHub Pages)
-├── examples/               api-only, monorepo, frontend-only working apps
+├── examples/               api-only, monorepo, frontend-only, nextjs working apps (only examples/nextjs is a workspace member)
 ├── memory/                 Project-local Claude memory (MEMORY.md + topic files)
-├── pnpm-workspace.yaml
+├── pnpm-workspace.yaml     Workspace globs + `allowBuilds` (pnpm 11 build-script allowlist)
+├── .changeset/             Changesets config (versioning/release)
 ├── tsconfig.base.json      Shared strict TS config (ES2022, NodeNext)
 ├── vitest.config.ts        Workspace vitest, fileParallelism: false + singleFork (shared Postgres)
 ├── docker-compose.yml      Postgres 16 on port 5433 for integration tests
@@ -63,7 +68,10 @@ auth-core/
 - **Tokens**: 32 random bytes → SHA-256 hashed before DB storage; raw token returned to user once.
 - **Timing-safe comparison**: `crypto.timingSafeEqual` for the explicit token-compare helper.
 - **Forgot password always returns 200** — prevents email enumeration. **Reset URL is now passed by framework adapters**; core throws `MISSING_URL` (500) if a direct caller forgets it (security regression fix in 0.7).
-- **JWT HS256 only**, payload carries `{ sub, email, role }` so RBAC checks need no DB hit.
+- **HTTP behaviour lives once**, in `packages/core/src/http.ts`. Fix routes, cookies, CSRF and redirects there, not in an adapter.
+- **Single-use tokens** go through `features/consumeToken.ts` (atomic delete first).
+- **Every sign-in method must honour 2FA**: return the challenge, never a session.
+- **JWT HS256 only**, payload carries `{ sub, email, role, pwv }` (`pwv` = password fingerprint, so a password change invalidates it) so RBAC checks need no DB hit.
 - **Zod** for all input validation.
 - **Integration tests** use real Postgres via Docker — port 5433. They skip gracefully when `DATABASE_URL` is unset.
 
@@ -71,13 +79,14 @@ auth-core/
 
 | Feature | Enabled via | TTL | Effect |
 |---------|-------------|-----|--------|
-| `emailVerification` | `features: ['emailVerification']` | 24h | Login blocks unverified users; adds `/verify-email` |
+| `emailVerification` | `features: ['emailVerification']` | 24h | Sends the email on registration; login blocks unverified users; adds `/verify-email`, `/resend-verification` |
 | `passwordReset`     | `features: ['passwordReset']`     | 1h  | Adds `/forgot-password`, `/reset-password` |
-| `invitation`        | `features: ['invitation']`        | 48h | Authenticated users can invite others by email + role |
+| `invitation`        | `features: ['invitation']`        | 48h | Authenticated users can invite others; `rbac.canInvite` decides which roles |
 | RBAC                | `rbac.defaultRole: 'user'` (default) | n/a | `role` field on User, included in JWT |
 | Refresh tokens      | Always on (0.10+)                 | 30d | `/refresh`, `/revoke` routes; rotated on every use; `auth.revokeAll(userId)` for log-out-everywhere |
 | CSRF (cookie mode)  | `session.csrf: true` (opt-in)     | n/a | Synchronizer token cookie + `X-CSRF-Token` header on state-changing requests |
 | Email templates     | `email.templates: { ... }`        | n/a | Per-feature render functions; defaults preserved when unset |
+| Magic link, 2FA, OAuth | see `packages/core/src/features/{magicLink,twoFactor,oauth}.ts` | n/a | OAuth providers in `packages/core/src/oauth/` (google, github, discord, microsoft, apple). Check the docs/source for exact config before relying on details |
 
 ## Commands to Resume Work
 
@@ -85,8 +94,15 @@ auth-core/
 # Install all deps
 pnpm install
 
-# Build all packages (types → core/core-web → adapters → frameworks → react → cli)
+# Build all packages (types → core/core-web → adapters → frameworks → react → nextjs → cli)
+# Required before tests: packages import each other via dist/
 pnpm -w run build
+
+# Typecheck every package
+pnpm -w run lint
+
+# Install the packed tarballs in an empty project and load them (after a build)
+node scripts/smoke.mjs
 
 # Run all tests (unit + integration; integration skips if no DB)
 pnpm -w run test
@@ -98,9 +114,12 @@ pnpm --filter @authcore/express test
 pnpm --filter @authcore/fastify test
 pnpm --filter @authcore/nestjs test
 pnpm --filter @authcore/react test
+pnpm --filter @authcore/nextjs test
+pnpm --filter @authcore/drizzle-adapter test
 
 # Start Postgres for integration tests
 docker compose up -d
+pnpm --filter @authcore/prisma-adapter db:generate   # generate Prisma client (needed for prisma-adapter tests/build)
 pnpm --filter @authcore/prisma-adapter db:push
 
 # Stop Postgres
@@ -117,6 +136,12 @@ pnpm docs:build  # production build for Pages
 cp .env.example .env
 # Edit .env with real DATABASE_URL and AUTH_SECRET (≥32 chars)
 ```
+
+## pnpm 11 Notes
+
+- Dependency build scripts must be allowlisted in `pnpm-workspace.yaml` under `allowBuilds` (currently `@nestjs/core`, `@prisma/client`, `@prisma/engines`, `better-sqlite3`, `esbuild`, `prisma`, `sharp` → `true`). After a fresh `pnpm install`, run `pnpm approve-builds --all` if pnpm reports ignored builds.
+- The `pnpm.onlyBuiltDependencies` field in root `package.json` is no longer read by pnpm 11 (it triggers a warning on every command); `allowBuilds` replaces it.
+- Without `DATABASE_URL`, the integration test files are skipped.
 
 ## Testing Rules (Always Follow These)
 
@@ -150,8 +175,9 @@ export function myDbAdapter(client: MyDbClient): DatabaseAdapter {
     updateUser: async (id, data) => { ... },
     createToken: async (data) => { ... },
     findToken: async (token, type) => { ... },
-    deleteToken: async (id) => { ... },
+    deleteToken: async (id) => { ... }, // atomic; true only if this call removed the row
     deleteExpiredTokens: async () => { ... },
+    // …plus deleteTokensByUserAndType and the four OAuth account methods
   }
 }
 ```
@@ -172,14 +198,14 @@ export function myEmailAdapter(config: MyConfig): EmailAdapter {
 
 ## Adding a New Framework Adapter
 
-Wrap `createAuth` from `@authcore/core`. Your adapter should:
+All HTTP behaviour (routes, cookies, CSRF, redirects, error codes) lives in `createHttpHandler` from `@authcore/core`, so an adapter only translates requests and responses:
 
-1. Accept `AuthCoreConfig` and create a core instance via `createCoreAuth(config)`.
-2. Read `core.config.session.cookieName` (with `'authcore_token'` default) and thread it into BOTH the cookie writer (route handlers) AND the cookie reader (middleware/guards). Mismatched names = guaranteed 401 loop — see the 0.9 bug fix.
-3. Build `resetUrl` as `${baseUrl}${paths.resetPassword}` and pass it as `auth.forgotPassword(body, { resetUrl })`. Same pattern for invite (`inviteUrl`).
-4. Register the **`POST /refresh` and `POST /revoke`** routes (added in 0.10). Reads refresh token from body OR cookie (`${cookieName}_refresh`). Logout should also revoke server-side.
-5. If `session.csrf` is true AND cookie mode is on, set the `${cookieName}_csrf` cookie (NOT httpOnly) on every successful auth response. Add a CSRF check (header `X-CSRF-Token` matches cookie) on state-changing requests. Skip GET/HEAD/OPTIONS.
-6. Map `AuthError` to the framework's HTTP error type (401 for missing/invalid auth, 403 for role denial or CSRF mismatch).
-7. Expose `requireRole(...roles)` for RBAC checks after the auth middleware/guard.
+1. Accept an `AuthCoreConfig` and create a core instance with `createAuth(config)`.
+2. Create one handler with `createHttpHandler(core, options)`, where `options` is `AuthHttpOptions`.
+3. For each entry of `AUTH_ROUTES`, mount `handler.paths[name]` with its `method` and call `handler.handle(name, { method, headers, body, query, provider, mountPath })`. Also mount `POST` on the `oauthCallback` path, with a form body parser (Apple).
+4. Write the answer back: `status`, `headers`, one `Set-Cookie` per entry of `cookies`, and the JSON `body` if there is one.
+5. Expose an auth middleware/guard built on `extractAccessToken(headers, cookieName)` and `core.verifyToken()` (401), and a role check (403). Use the same cookie name as the handler: `options.cookieName ?? config.session.cookieName ?? DEFAULT_COOKIE_NAME`.
 
-When in cookie mode, set THREE cookies on successful auth: `${cookieName}` (httpOnly JWT), `${cookieName}_refresh` (httpOnly refresh), and `${cookieName}_csrf` (NOT httpOnly, only when `session.csrf: true`).
+`packages/express/src/router.ts` is the shortest reference.
+
+In cookie mode the handler sets `${cookieName}` (httpOnly JWT), `${cookieName}_refresh` (httpOnly refresh) and, when `session.csrf: true`, `${cookieName}_csrf` (readable by JS).

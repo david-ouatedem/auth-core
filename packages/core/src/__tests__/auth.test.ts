@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createAuth, AuthError } from '../auth.js'
 import type { DatabaseAdapter, User, Token } from '@authcore/types'
 import { createCaptureEmail, extractTokenFromUrl } from './helpers/captureEmailAdapter.js'
-import { hashToken } from '../utils/token.js'
+import { createMemoryDb } from './helpers/memoryDb.js'
+import { hashToken, verifyJwt } from '../utils/token.js'
+import { generateTotpCode } from '../utils/totp.js'
 
 // ---- helpers ----
 
@@ -44,6 +46,7 @@ function makeMockDb(overrides: Partial<DatabaseAdapter> = {}): DatabaseAdapter {
       createdAt: new Date(),
       updatedAt: new Date(),
     })),
+    deleteOAuthAccountsByUser: vi.fn().mockResolvedValue(undefined),
     updateOAuthAccount: vi.fn().mockImplementation(async (id, data) => ({
       id,
       userId: 'user-1',
@@ -516,7 +519,7 @@ describe('createAuth().resetPassword', () => {
 
     expect(updateUser).toHaveBeenCalledWith(
       'user-1',
-      expect.objectContaining({ passwordHash: expect.any(String) }),
+      expect.objectContaining({ passwordHash: expect.any(String), emailVerified: true }),
     )
     expect(deleteToken).toHaveBeenCalledWith('token-1')
   })
@@ -1303,7 +1306,7 @@ describe('createAuth().sendMagicLink', () => {
     expect(email.html).not.toContain(TEST_SECRET)
   })
 
-  it('auto-creates a user with a sentinel passwordHash and emailVerified=true', async () => {
+  it('auto-creates an unverified user with a sentinel passwordHash', async () => {
     const capture = createCaptureEmail()
     const createUser = vi.fn().mockImplementation(async (data) => ({
       ...makeUser(),
@@ -1336,7 +1339,7 @@ describe('createAuth().sendMagicLink', () => {
         passwordHash: '!MAGIC_LINK_NO_PASSWORD',
       }),
     )
-    expect(updateUser).toHaveBeenCalledWith(expect.any(String), { emailVerified: true })
+    expect(updateUser).not.toHaveBeenCalled()
     expect(capture.sent).toHaveLength(1)
   })
 
@@ -1815,3 +1818,396 @@ describe('createAuth() 2FA — recovery codes', () => {
   })
 })
 
+// ---- Security guarantees, exercised end to end against an in-memory database ----
+
+describe('security guarantees', () => {
+  const PASSWORD = 'correct horse battery'
+  const URL = 'https://app.example.com/x'
+
+  function setup(config: Partial<Parameters<typeof createAuth>[0]> = {}) {
+    const memory = createMemoryDb()
+    const mail = createCaptureEmail()
+    const auth = createAuth({
+      db: memory.db,
+      session: { strategy: 'jwt', secret: TEST_SECRET },
+      email: { provider: mail.provider, from: 'auth@example.com' },
+      features: ['passwordReset', 'invitation', 'magicLink'],
+      ...config,
+    })
+    const lastToken = () => extractTokenFromUrl(mail.sent.at(-1)!.text)!
+    const signUp = async (email = 'victim@example.com') => auth.register({ email, password: PASSWORD })
+    const enable2fa = async (userId: string) => {
+      const enrolled = await auth.setupTwoFactor(userId)
+      await auth.enableTwoFactor(userId, generateTotpCode(enrolled.secret))
+      return enrolled
+    }
+    return { ...memory, auth, mail, lastToken, signUp, enable2fa }
+  }
+
+  const googleAs = (profile: { id?: string; email: string; emailVerified?: boolean }) => ({
+    google: makeFakeProvider({
+      getUserInfo: async () => ({ id: 'google-1', emailVerified: true, ...profile }),
+    }),
+  })
+  const oauthSignIn = async (auth: ReturnType<typeof createAuth>) => {
+    const { state } = await auth.oauthStart('google', URL)
+    return auth.oauthCallback('google', { code: 'c', state, redirectUri: URL })
+  }
+
+  describe('configuration', () => {
+    it.each([undefined, '', 'short', 'x'.repeat(31)])('rejects weak secret %s without printing it', (secret) => {
+      const create = () =>
+        createAuth({ db: createMemoryDb().db, session: { strategy: 'jwt', secret: secret as string } })
+      expect(create).toThrow(/at least 32 characters/)
+      if (secret) expect(create).not.toThrow(secret)
+    })
+
+    it.each(['7 days', '3600', 'abc'])('rejects the unsupported duration %s instead of ignoring it', (value) => {
+      expect(() => setup({ session: { strategy: 'jwt', secret: TEST_SECRET, refreshExpiresIn: value } })).toThrow(
+        /refreshExpiresIn/,
+      )
+      expect(() => setup({ session: { strategy: 'jwt', secret: TEST_SECRET, expiresIn: value } })).toThrow(/expiresIn/)
+    })
+  })
+
+  describe('two-factor authentication', () => {
+    it('does not accept a 2FA challenge token as a session', async () => {
+      const { auth, signUp, enable2fa } = setup()
+      await enable2fa((await signUp()).user.id)
+      const challenge = await auth.login({ email: 'victim@example.com', password: PASSWORD })
+      if (!('requires2FA' in challenge)) throw new Error('expected a challenge')
+      expect(await auth.verifyToken(challenge.challengeToken)).toBeNull()
+    })
+
+    it('challenges magic-link sign-in and completes with a valid code', async () => {
+      const { auth, signUp, enable2fa, lastToken } = setup()
+      const { secret } = await enable2fa((await signUp()).user.id)
+      await auth.sendMagicLink({ email: 'victim@example.com' }, { magicLinkUrl: URL })
+      const result = await auth.consumeMagicLink({ token: lastToken() })
+      if (!('requires2FA' in result)) throw new Error('expected a challenge')
+      const session = await auth.verifyTwoFactor(result.challengeToken, generateTotpCode(secret))
+      expect(session.user.email).toBe('victim@example.com')
+    })
+
+    it('challenges OAuth sign-in', async () => {
+      const { auth, signUp, enable2fa } = setup({ oauth: googleAs({ email: 'victim@example.com' }) })
+      await enable2fa((await signUp()).user.id)
+      expect(await oauthSignIn(auth)).toEqual({ requires2FA: true, challengeToken: expect.any(String) })
+    })
+
+    it('refuses to replace an active secret', async () => {
+      const { auth, users, signUp, enable2fa } = setup()
+      const { user } = await signUp()
+      const { secret } = await enable2fa(user.id)
+      await expect(auth.setupTwoFactor(user.id)).rejects.toMatchObject({
+        code: 'TWO_FACTOR_ALREADY_ENABLED',
+        statusCode: 409,
+      })
+      expect(users.get(user.id)!.twoFactorSecret).toBe(secret)
+    })
+
+    it('accepts a recovery code typed in lower case, once', async () => {
+      const { auth, signUp, enable2fa } = setup()
+      const { recoveryCodes } = await enable2fa((await signUp()).user.id)
+      const challenge = await auth.login({ email: 'victim@example.com', password: PASSWORD })
+      if (!('requires2FA' in challenge)) throw new Error('expected a challenge')
+      const typed = ` ${recoveryCodes[0]!.toLowerCase()} `
+      const attempts = await Promise.allSettled([1, 2].map(() => auth.useRecoveryCode(challenge.challengeToken, typed)))
+      expect(attempts.map((a) => a.status).sort()).toEqual(['fulfilled', 'rejected'])
+    })
+
+    it('reports wrong codes to onFailedLogin so they can be rate limited', async () => {
+      const onFailedLogin = vi.fn()
+      const { auth, signUp, enable2fa } = setup({ callbacks: { onFailedLogin } })
+      await enable2fa((await signUp()).user.id)
+      const challenge = await auth.login({ email: 'victim@example.com', password: PASSWORD })
+      if (!('requires2FA' in challenge)) throw new Error('expected a challenge')
+      await expect(auth.verifyTwoFactor(challenge.challengeToken, 'nope')).rejects.toMatchObject({ statusCode: 401 })
+      await expect(auth.useRecoveryCode(challenge.challengeToken, 'nope')).rejects.toMatchObject({ statusCode: 401 })
+      expect(onFailedLogin.mock.calls).toEqual([
+        ['victim@example.com', 'INVALID_TWO_FACTOR_CODE'],
+        ['victim@example.com', 'INVALID_TWO_FACTOR_CODE'],
+      ])
+    })
+
+    it('answers 400, not 500, when codes are not strings', async () => {
+      const { auth, signUp, enable2fa } = setup()
+      const { user } = await signUp()
+      await enable2fa(user.id)
+      const challenge = await auth.login({ email: 'victim@example.com', password: PASSWORD })
+      if (!('requires2FA' in challenge)) throw new Error('expected a challenge')
+      const number = 123456 as unknown as string
+      const invalid = { code: 'VALIDATION_ERROR', statusCode: 400 }
+      await expect(auth.verifyTwoFactor(challenge.challengeToken, number)).rejects.toMatchObject(invalid)
+      await expect(auth.useRecoveryCode(challenge.challengeToken, number)).rejects.toMatchObject(invalid)
+      await expect(auth.enableTwoFactor(user.id, number)).rejects.toMatchObject(invalid)
+      await expect(auth.disableTwoFactor(user.id, number)).rejects.toMatchObject(invalid)
+    })
+  })
+
+  describe('password reset', () => {
+    it('signs out every session, verifies the email and fires onPasswordReset', async () => {
+      const onPasswordReset = vi.fn()
+      const { auth, signUp, lastToken } = setup({ callbacks: { onPasswordReset } })
+      const session = await signUp()
+      expect(await auth.verifyToken(session.token)).not.toBeNull()
+
+      await auth.forgotPassword({ email: 'victim@example.com' }, { resetUrl: URL })
+      await auth.resetPassword({ token: lastToken(), password: 'a brand new password' })
+
+      expect(await auth.verifyToken(session.token)).toBeNull()
+      await expect(auth.refresh(session.refreshToken)).rejects.toMatchObject({ statusCode: 401 })
+      expect(onPasswordReset).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'victim@example.com', emailVerified: true }),
+      )
+    })
+
+    it('invalidates the other pending reset links', async () => {
+      const { auth, signUp, lastToken } = setup()
+      await signUp()
+      await auth.forgotPassword({ email: 'victim@example.com' }, { resetUrl: URL })
+      const first = lastToken()
+      await auth.forgotPassword({ email: 'victim@example.com' }, { resetUrl: URL })
+      await auth.resetPassword({ token: lastToken(), password: 'a brand new password' })
+      await expect(auth.resetPassword({ token: first, password: 'another password' })).rejects.toMatchObject({
+        code: 'INVALID_TOKEN',
+      })
+    })
+
+    it('surfaces a database outage instead of blaming the token', async () => {
+      const { auth, db } = setup()
+      db.findToken = async () => {
+        throw new Error("Can't reach database server at db.internal")
+      }
+      const attempt = auth.resetPassword({ token: 't', password: 'a brand new password' })
+      await expect(attempt).rejects.not.toBeInstanceOf(AuthError)
+    })
+  })
+
+  describe('account pre-registration', () => {
+    it('drops the attacker password and sessions when the owner uses a magic link', async () => {
+      const { auth, signUp, lastToken } = setup()
+      const attacker = await signUp()
+      await auth.sendMagicLink({ email: 'victim@example.com' }, { magicLinkUrl: URL })
+      expect(await auth.verifyToken(attacker.token)).not.toBeNull()
+
+      const owner = await auth.consumeMagicLink({ token: lastToken() })
+      if ('requires2FA' in owner) throw new Error('unexpected challenge')
+      expect(owner.user).toMatchObject({ id: attacker.user.id, emailVerified: true })
+      expect(await auth.verifyToken(attacker.token)).toBeNull()
+      await expect(auth.refresh(attacker.refreshToken)).rejects.toMatchObject({ statusCode: 401 })
+      await expect(auth.login({ email: 'victim@example.com', password: PASSWORD })).rejects.toMatchObject({
+        statusCode: 401,
+      })
+    })
+
+    it('does the same when the owner signs in with a verified OAuth account', async () => {
+      const { auth, signUp } = setup({ oauth: googleAs({ email: 'victim@example.com' }) })
+      const attacker = await signUp()
+      await oauthSignIn(auth)
+      expect(await auth.verifyToken(attacker.token)).toBeNull()
+      await expect(auth.login({ email: 'victim@example.com', password: PASSWORD })).rejects.toMatchObject({
+        statusCode: 401,
+      })
+    })
+
+    it('unlinks unverified OAuth accounts when the owner resets the password', async () => {
+      const { auth, oauthAccounts, lastToken } = setup({
+        oauth: googleAs({ email: 'victim@example.com', emailVerified: false }),
+      })
+      await oauthSignIn(auth)
+      expect(oauthAccounts.size).toBe(1)
+      await auth.forgotPassword({ email: 'victim@example.com' }, { resetUrl: URL })
+      await auth.resetPassword({ token: lastToken(), password: 'a brand new password' })
+      expect(oauthAccounts.size).toBe(0)
+    })
+
+    it('keeps the password of an already verified account', async () => {
+      const { auth, users, signUp, lastToken } = setup()
+      const { user } = await signUp()
+      users.set(user.id, { ...users.get(user.id)!, emailVerified: true })
+      await auth.sendMagicLink({ email: 'victim@example.com' }, { magicLinkUrl: URL })
+      await auth.consumeMagicLink({ token: lastToken() })
+      expect(await auth.login({ email: 'victim@example.com', password: PASSWORD })).toHaveProperty('token')
+    })
+
+    it('does not mark an email as verified just because a magic link was requested', async () => {
+      const { auth, db } = setup()
+      await auth.sendMagicLink({ email: 'victim@example.com' }, { magicLinkUrl: URL })
+      expect((await db.findUserByEmail('victim@example.com'))!.emailVerified).toBe(false)
+    })
+  })
+
+  describe('invitations', () => {
+    const inviterWith = (role: string) => ({ id: 'i', email: 'i@example.com', role }) as never
+
+    it('stops a user from granting a role they do not have', async () => {
+      const { auth, users } = setup()
+      await expect(
+        auth.invite({ email: 'new@example.com', role: 'admin' }, { inviteUrl: URL, inviter: inviterWith('user') }),
+      ).rejects.toMatchObject({ code: 'INVITE_NOT_ALLOWED', statusCode: 403 })
+      expect(users.size).toBe(0)
+    })
+
+    it('allows the default role and the inviter own role', async () => {
+      const { auth, users } = setup()
+      await auth.invite({ email: 'a@example.com' }, { inviteUrl: URL, inviter: inviterWith('editor') })
+      await auth.invite({ email: 'b@example.com', role: 'admin' }, { inviteUrl: URL, inviter: inviterWith('admin') })
+      expect([...users.values()].map((u) => u.role)).toEqual(['user', 'admin'])
+    })
+
+    it('defers to rbac.canInvite when configured', async () => {
+      const canInvite = vi.fn((inviter: { role: string }) => inviter.role === 'admin')
+      const { auth } = setup({ rbac: { canInvite } })
+      await expect(
+        auth.invite({ email: 'a@example.com' }, { inviteUrl: URL, inviter: inviterWith('user') }),
+      ).rejects.toMatchObject({ statusCode: 403 })
+      await auth.invite({ email: 'a@example.com', role: 'editor' }, { inviteUrl: URL, inviter: inviterWith('admin') })
+      expect(canInvite).toHaveBeenLastCalledWith(expect.anything(), { email: 'a@example.com', role: 'editor' })
+    })
+
+    it('replaces a pending invitation but never an active account', async () => {
+      const { auth, lastToken } = setup()
+      await auth.invite({ email: 'new@example.com' }, { inviteUrl: URL })
+      const first = lastToken()
+      await auth.invite({ email: 'new@example.com' }, { inviteUrl: URL })
+      await expect(auth.acceptInvitation({ token: first, password: PASSWORD })).rejects.toMatchObject({
+        code: 'INVALID_TOKEN',
+      })
+      await auth.acceptInvitation({ token: lastToken(), password: PASSWORD })
+      await expect(auth.invite({ email: 'new@example.com' }, { inviteUrl: URL })).rejects.toMatchObject({
+        statusCode: 409,
+      })
+    })
+  })
+
+  describe('email verification', () => {
+    const features = ['emailVerification' as const]
+
+    it('sends the email on sign-up, blocks login until verified, then fires onEmailVerified', async () => {
+      const onEmailVerified = vi.fn()
+      const { auth, mail, lastToken } = setup({ features, callbacks: { onEmailVerified } })
+      const credentials = { email: 'new@example.com', password: PASSWORD }
+      await auth.register(credentials, { verificationUrl: URL })
+      expect(mail.sent).toHaveLength(1)
+      await expect(auth.login(credentials)).rejects.toMatchObject({ code: 'EMAIL_NOT_VERIFIED' })
+      await auth.verifyEmail({ token: lastToken() })
+      expect(onEmailVerified).toHaveBeenCalledWith(expect.objectContaining({ emailVerified: true }))
+      expect(await auth.login(credentials)).toHaveProperty('token')
+    })
+
+    it('does not let the sign-up session be extended while unverified', async () => {
+      const { auth, tokens } = setup({ features })
+      const session = await auth.register({ email: 'new@example.com', password: PASSWORD }, { verificationUrl: URL })
+      await expect(auth.refresh(session.refreshToken)).rejects.toMatchObject({ code: 'EMAIL_NOT_VERIFIED' })
+      expect([...tokens.values()].filter((t) => t.type === 'REFRESH')).toHaveLength(0)
+    })
+
+    it('keeps the account when the email provider is down', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { auth, mail } = setup({ features })
+      mail.provider.send = async () => {
+        throw new Error('smtp down')
+      }
+      const session = await auth.register({ email: 'new@example.com', password: PASSWORD }, { verificationUrl: URL })
+      expect(session.token).toBeTruthy()
+      expect(log).toHaveBeenCalledOnce()
+      log.mockRestore()
+    })
+
+    it('resends silently, only to unverified accounts, and kills the older link', async () => {
+      const { auth, mail, lastToken } = setup({ features })
+      await auth.register({ email: 'new@example.com', password: PASSWORD }, { verificationUrl: URL })
+      const first = lastToken()
+      await auth.resendVerification({ email: 'unknown@example.com' }, { verificationUrl: URL })
+      await auth.resendVerification({ email: 42 }, { verificationUrl: URL })
+      expect(mail.sent).toHaveLength(1)
+      await auth.resendVerification({ email: 'new@example.com' }, { verificationUrl: URL })
+      await expect(auth.verifyEmail({ token: first })).rejects.toMatchObject({ code: 'INVALID_TOKEN' })
+      await auth.verifyEmail({ token: lastToken() })
+      await auth.resendVerification({ email: 'new@example.com' }, { verificationUrl: URL })
+      expect(mail.sent).toHaveLength(2)
+    })
+  })
+
+  describe('identity and tokens', () => {
+    it('treats emails as case-insensitive', async () => {
+      const { auth, signUp } = setup()
+      await signUp('Victim@Example.com')
+      await expect(signUp('victim@example.COM')).rejects.toMatchObject({ code: 'EMAIL_EXISTS' })
+      expect(await auth.login({ email: ' VICTIM@example.com ', password: PASSWORD })).toHaveProperty('token')
+    })
+
+    it('still finds mixed-case accounts created before 1.0', async () => {
+      const { auth, users, signUp } = setup()
+      const { user } = await signUp()
+      users.set(user.id, { ...users.get(user.id)!, email: 'Legacy@Example.com' })
+      expect(await auth.login({ email: 'Legacy@Example.com', password: PASSWORD })).toHaveProperty('token')
+    })
+
+    it('answers 409 when two sign-ups race for the same email', async () => {
+      const { signUp } = setup()
+      const results = await Promise.allSettled([signUp(), signUp()])
+      const rejected = results.filter((r) => r.status === 'rejected')
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toMatchObject({ code: 'EMAIL_EXISTS', statusCode: 409 })
+    })
+
+    it('lets only one of several concurrent refreshes through', async () => {
+      const { auth, signUp } = setup()
+      const { refreshToken } = await signUp()
+      const results = await Promise.allSettled([1, 2, 3].map(() => auth.refresh(refreshToken)))
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    })
+
+    it('spends a comparable time on unknown emails', async () => {
+      const { auth, signUp } = setup()
+      await signUp()
+      const time = async (email: string) => {
+        const start = performance.now()
+        await auth.login({ email, password: 'wrong password' }).catch(() => {})
+        return performance.now() - start
+      }
+      await time('warmup@example.com')
+      expect(await time('unknown@example.com')).toBeGreaterThan((await time('victim@example.com')) / 4)
+    })
+
+    it('limits passwords by bytes, since bcrypt silently truncates', async () => {
+      const { auth } = setup()
+      await expect(auth.register({ email: 'a@example.com', password: 'é'.repeat(37) })).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+      })
+    })
+
+    it('fires onSignOut when a session is revoked', async () => {
+      const onSignOut = vi.fn()
+      const { auth, signUp } = setup({ callbacks: { onSignOut } })
+      const { user, refreshToken } = await signUp()
+      await auth.revoke(refreshToken)
+      await auth.revoke(refreshToken)
+      expect(onSignOut.mock.calls).toEqual([[user.id]])
+    })
+
+    it('never exposes the password hash in the JWT', async () => {
+      const { users, signUp } = setup()
+      const { user, token } = await signUp()
+      expect(JSON.stringify(verifyJwt(token, TEST_SECRET))).not.toContain(users.get(user.id)!.passwordHash)
+    })
+
+    it('keeps the PKCE verifier out of the OAuth URL', async () => {
+      const exchangeCode = vi.fn(async (_: { codeVerifier: string }) => ({ accessToken: 'a' }))
+      const google = makeFakeProvider({ exchangeCode: exchangeCode as never })
+      const { auth } = setup({ oauth: { google } })
+      const { state } = await auth.oauthStart('google', URL)
+      await auth.oauthCallback('google', { code: 'c', state, redirectUri: URL })
+      const { codeVerifier } = exchangeCode.mock.calls[0]![0]
+      expect(codeVerifier).toMatch(/^[\w-]{43}$/)
+      expect(Buffer.from(state.split('.')[0]!, 'base64url').toString()).not.toContain(codeVerifier)
+    })
+
+    it('does not resolve inherited object keys as OAuth providers', async () => {
+      const { auth } = setup({ oauth: {} })
+      await expect(auth.oauthStart('constructor', URL)).rejects.toMatchObject({ code: 'OAUTH_PROVIDER_UNKNOWN' })
+    })
+  })
+})

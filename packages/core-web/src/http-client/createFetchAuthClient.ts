@@ -45,17 +45,23 @@ const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 function readCookie(name: string): string | null {
   if (typeof document === 'undefined') return null
   const match = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)'))
-  return match ? decodeURIComponent(match[1]!) : null
+  if (!match) return null
+  try {
+    return decodeURIComponent(match[1]!)
+  } catch {
+    return null
+  }
 }
 
 export function createFetchAuthClient(config: AuthClientConfig): HttpClient {
   const { baseUrl, mode, getToken, transformError, csrfCookieName = 'authcore_token_csrf' } = config
 
-  async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  async function request<T>(path: string, options: RequestInit = {}, isRetry = false): Promise<T> {
     const url = `${baseUrl}${path}`
 
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...options.headers as Record<string, string>,
     }
 
@@ -88,10 +94,14 @@ export function createFetchAuthClient(config: AuthClientConfig): HttpClient {
       } catch {
         throw new AuthRequestError('Request failed', undefined, res.status)
       }
-      if (transformError) {
-        throw new AuthRequestError(transformError(body, res.status), undefined, res.status)
+      const apiError = (body ?? {}) as AuthApiError
+      // The server hands out a CSRF cookie along with this error when the browser had none.
+      if (apiError.code === 'CSRF_INVALID' && !isRetry && readCookie(csrfCookieName) !== (headers['X-CSRF-Token'] ?? null)) {
+        return request<T>(path, options, true)
       }
-      const apiError = body as AuthApiError
+      if (transformError) {
+        throw new AuthRequestError(transformError(body, res.status), apiError.code, res.status)
+      }
       throw new AuthRequestError(apiError.error, apiError.code, res.status)
     }
 

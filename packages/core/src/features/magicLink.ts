@@ -1,4 +1,8 @@
-import type { DatabaseAdapter, EmailAdapter, EmailTemplate, Token, User } from '@authcore/types'
+import type { DatabaseAdapter, EmailAdapter, EmailTemplate, User } from '@authcore/types'
+import { InvalidTokenError } from '../errors.js'
+import { findUserByEmail, normalizeEmail } from '../utils/email.js'
+import { claimUnverifiedAccount } from './claimAccount.js'
+import { consumeToken } from './consumeToken.js'
 import { generateOpaqueToken, hashToken } from '../utils/token.js'
 import { defaultMagicLinkTemplate } from './templates.js'
 
@@ -20,9 +24,8 @@ export const MAGIC_LINK_NO_PASSWORD_SENTINEL = '!MAGIC_LINK_NO_PASSWORD'
  * exists or not) to prevent email enumeration.
  *
  * If `autoCreate` is true (the default) and no user exists for the email,
- * a new user is created with a sentinel password hash. The user's email is
- * marked verified — clicking a magic link from the inbox proves email
- * ownership the same way clicking a verification link does.
+ * a new user is created with a sentinel password hash. The email is marked
+ * verified when the link is consumed, not when it is sent.
  *
  * @returns `true` if an email was sent, `false` otherwise. Callers should
  *   not surface this to the client — return 200 either way.
@@ -52,18 +55,14 @@ export async function sendMagicLink(params: {
     template = defaultMagicLinkTemplate,
   } = params
 
-  let user = await db.findUserByEmail(email)
+  let user = await findUserByEmail(db, email)
   if (!user) {
     if (!autoCreate) return false
     user = await db.createUser({
-      email,
+      email: normalizeEmail(email),
       passwordHash: MAGIC_LINK_NO_PASSWORD_SENTINEL,
       role: defaultRole,
     })
-    // Magic-link signup verifies the email by definition (the link arrives in
-    // the inbox, proving ownership). Mark verified up front so the user isn't
-    // gated on a second verification email.
-    user = await db.updateUser(user.id, { emailVerified: true })
   }
 
   const rawToken = generateOpaqueToken()
@@ -75,11 +74,11 @@ export async function sendMagicLink(params: {
   })
 
   const link = `${magicLinkUrl}?token=${rawToken}`
-  const rendered = template({ email, link, ttlMinutes: MAGIC_LINK_TTL_MINUTES })
+  const rendered = template({ email: user.email, link, ttlMinutes: MAGIC_LINK_TTL_MINUTES })
 
   await emailProvider.send({
     from,
-    to: email,
+    to: user.email,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
@@ -102,22 +101,17 @@ export async function consumeMagicLink(params: {
 }): Promise<{ user: User }> {
   const { rawToken, db } = params
 
-  const tokenRecord: Token | null = await db.findToken(rawToken, 'MAGIC_LINK')
-  if (!tokenRecord) {
-    throw new Error('Invalid or expired magic-link token')
-  }
-  if (tokenRecord.expiresAt < new Date()) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired magic-link token')
-  }
+  const tokenRecord = await consumeToken({
+    rawToken,
+    type: 'MAGIC_LINK',
+    db,
+    errorMessage: 'Invalid or expired magic-link token',
+  })
 
   const user = await db.findUserById(tokenRecord.userId)
-  if (!user) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired magic-link token')
-  }
+  if (!user) throw new InvalidTokenError('Invalid or expired magic-link token')
 
-  // Single-use: delete before returning so a replay returns the same error.
-  await db.deleteToken(tokenRecord.id)
-  return { user }
+  // With 2FA on, the session is still gated on the second factor, so nothing is reset.
+  if (user.emailVerified || user.twoFactorEnabled) return { user }
+  return { user: await claimUnverifiedAccount(db, user) }
 }

@@ -50,6 +50,9 @@ jobs:
       - name: Build all packages
         run: pnpm build
 
+      - name: Typecheck
+        run: pnpm lint
+
       - name: Push Prisma schema to test DB
         run: pnpm --filter @authcore/prisma-adapter exec prisma db push --accept-data-loss
         env:
@@ -60,3 +63,66 @@ jobs:
         env:
           DATABASE_URL: postgresql://authcore:authcore_secret@localhost:5433/authcore_test
           AUTH_SECRET: ci-test-secret-that-is-at-least-32-characters-long
+
+  packages:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [18, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Install and load the packed packages
+        run: node scripts/smoke.mjs
+      - name: Build the docs
+        if: matrix.node-version == 22
+        run: pnpm docs:build
+      - name: Build the Next.js example
+        if: matrix.node-version == 22
+        run: pnpm --filter authcore-example-nextjs build
+        env:
+          AUTH_SECRET: ci-test-secret-that-is-at-least-32-characters-long
+
+  latest-peers:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: authcore
+          POSTGRES_PASSWORD: authcore_secret
+          POSTGRES_DB: authcore_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U authcore"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DATABASE_URL: postgresql://authcore:authcore_secret@localhost:5433/authcore_test
+      AUTH_SECRET: ci-test-secret-that-is-at-least-32-characters-long
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Use the newest supported version of every framework
+        run: node scripts/use-latest-peers.mjs
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @authcore/prisma-adapter exec prisma generate
+      - run: pnpm build
+      - run: pnpm --filter @authcore/prisma-adapter exec prisma db push --accept-data-loss
+      - run: pnpm test

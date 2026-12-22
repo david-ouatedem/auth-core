@@ -980,3 +980,139 @@ describe('AuthWebService — refresh tokens', () => {
     });
   });
 });
+
+describe('AuthWebService session renewal', () => {
+  type Handler = (init: RequestInit) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>
+  const session = (n: number) => ({ user: mockUser, token: `t${n}`, refreshToken: `r${n}` })
+  const expired = { status: 401, body: { error: 'Invalid or expired token', code: 'UNAUTHORIZED' } }
+
+  function setup(routes: Record<string, Handler>, overrides: Record<string, unknown> = {}) {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    })
+    vi.stubGlobal('window', {})
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const key = `${init.method} ${new URL(url).pathname}`
+      calls.push(key)
+      const { status, body } = await routes[key]!(init)
+      return { ok: status < 300, status, json: async () => body }
+    })
+    const service = new AuthWebService({
+      baseUrl: 'http://api.example.com', mode: 'api', persistSession: true, storageKey: 'k', token: 't1',
+      refreshToken: 'r1', user: null, error: null, isLoading: false, isAuthenticated: false, ...overrides,
+    } as never)
+    return { service, calls, store }
+  }
+  const bearer = (init: RequestInit) => (init.headers as Record<string, string>)['Authorization']
+  const meRequires = (token: string): Handler => (init) =>
+    bearer(init) === `Bearer ${token}` ? { status: 200, body: mockUser } : expired
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('renews an expired access token transparently', async () => {
+    const { service, calls, store } = setup({
+      'GET /me': meRequires('t2'),
+      'POST /refresh': () => ({ status: 200, body: session(2) }),
+    })
+    await service.refreshUser()
+    expect(calls).toEqual(['GET /me', 'POST /refresh', 'GET /me'])
+    expect(service.getState()).toMatchObject({ isAuthenticated: true, error: null, token: 't2' })
+    expect(store.get('k_refresh')).toBe('r2')
+  })
+
+  it('shares one refresh between concurrent requests, since tokens are single-use', async () => {
+    const { service, calls } = setup({
+      'GET /me': meRequires('t2'),
+      'POST /invite': (init) => (bearer(init) === 'Bearer t2' ? { status: 200, body: {} } : expired),
+      'POST /refresh': () => ({ status: 200, body: session(2) }),
+    })
+    await Promise.all([service.refreshUser(), service.refreshUser(), service.invite('a@b.c')])
+    expect(calls.filter((c) => c === 'POST /refresh')).toHaveLength(1)
+  })
+
+  it('uses the refresh token another tab has rotated', async () => {
+    let sent: unknown
+    const { service, store } = setup({
+      'POST /refresh': (init) => {
+        sent = JSON.parse(init.body as string)
+        return { status: 200, body: session(3) }
+      },
+    })
+    store.set('k_refresh', 'from-other-tab')
+    await service.refresh()
+    expect(sent).toEqual({ refreshToken: 'from-other-tab' })
+  })
+
+  it('stays signed in when the network or the server is down', async () => {
+    for (const failure of [
+      () => { throw new TypeError('Failed to fetch') },
+      () => ({ status: 503, body: { error: 'Unavailable' } }),
+    ] as Handler[]) {
+      const { service, store } = setup({ 'GET /me': failure }, { isAuthenticated: true, user: mockUser })
+      store.set('k', 't1')
+      await expect(service.refreshUser()).rejects.toThrow()
+      expect(service.getState()).toMatchObject({ isAuthenticated: true, token: 't1' })
+      expect(store.get('k')).toBe('t1')
+    }
+  })
+
+  it('signs out when the server refuses both tokens', async () => {
+    const { service, store } = setup({ 'GET /me': () => expired, 'POST /refresh': () => expired })
+    await expect(service.refreshUser()).rejects.toThrow('Invalid or expired token')
+    expect(service.getState()).toMatchObject({ isAuthenticated: false, user: null, token: '' })
+    expect(store.size).toBe(0)
+  })
+
+  it('does not let a late failure wipe a session created meanwhile', async () => {
+    let failMe = () => {}
+    const { service } = setup(
+      {
+        'GET /me': () => new Promise((resolve) => { failMe = () => resolve(expired) }),
+        'POST /login': () => ({ status: 200, body: session(9) }),
+      },
+      { refreshToken: null },
+    )
+    const boot = service.refreshUser().catch(() => {})
+    await service.signIn({ email: 'a@b.c', password: 'x' })
+    failMe()
+    await boot
+    expect(service.getState()).toMatchObject({ isAuthenticated: true, token: 't9' })
+  })
+
+  it('does not treat a wrong password as an expired session', async () => {
+    const { service, calls } = setup({
+      'POST /2fa/disable': () => ({ status: 401, body: { error: 'Invalid password', code: 'INVALID_CREDENTIALS' } }),
+    })
+    await expect(service.disableTwoFactor('nope')).rejects.toThrow('Invalid password')
+    expect(calls).toEqual(['POST /2fa/disable'])
+  })
+
+  it('clears the previous error when an operation succeeds', async () => {
+    let status = 401
+    const { service } = setup({
+      'POST /login': () => (status === 401 ? { status, body: { error: 'Bad' } } : { status, body: session(1) }),
+    })
+    await expect(service.signIn({ email: 'a', password: 'b' })).rejects.toThrow()
+    expect(service.getState().error).toBe('Bad')
+    status = 200
+    await service.signIn({ email: 'a', password: 'b' })
+    expect(service.getState().error).toBeNull()
+  })
+
+  it('returns the 2FA challenge left by an OAuth or magic-link redirect', async () => {
+    const { service, calls } = setup({})
+    const replaceState = vi.fn()
+    vi.stubGlobal('window', {
+      location: { href: 'http://app/#requires2FA=true&challengeToken=abc', hash: '#requires2FA=true&challengeToken=abc' },
+      history: { replaceState },
+    })
+    expect(await service.handleOAuthCallback()).toEqual({ requires2FA: true, challengeToken: 'abc' })
+    expect(replaceState).toHaveBeenCalledWith({}, '', 'http://app/')
+    expect(calls).toEqual([])
+    expect(service.getState().isAuthenticated).toBe(false)
+  })
+})

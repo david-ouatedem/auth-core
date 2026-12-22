@@ -39,32 +39,35 @@ function MyComponent() {
     isLoading,         // boolean
     error,             // string | null
     signUp,            // (email, password) => Promise<AuthResponse>
-    signIn,            // (email, password) => Promise<AuthResponse>
+    signIn,            // (email, password) => Promise<AuthResponse | TwoFactorChallengeResponse>
     signOut,           // () => Promise<void>
     forgotPassword,    // (email) => Promise<void>
     resetPassword,     // (token, password) => Promise<void>
     verifyEmail,       // (token) => Promise<void>
+    resendVerification, // (email) => Promise<void>
     invite,            // (email, role?) => Promise<void>
     acceptInvitation,  // (token, password) => Promise<AuthResponse>
     refreshUser,       // () => Promise<void> — re-fetch /me
-    refresh,           // () => Promise<AuthResponse> — rotate refresh token (0.10+)
-    revokeSession,     // () => Promise<void> — server-side revoke (0.10+)
+    refresh,           // () => Promise<AuthResponse> — rotate refresh token
+    revokeSession,     // () => Promise<void> — server-side revoke
   } = useAuth()
 
   // ...
 }
 ```
 
-## Refresh tokens (0.10+)
+## Refresh tokens
 
-`signIn` / `signUp` / `acceptInvitation` now return `{ user, token, refreshToken }`. The SDK handles refresh tokens automatically:
+`signIn` / `signUp` / `acceptInvitation` return `{ user, token, refreshToken }`. The SDK handles refresh tokens automatically:
 
 - In `mode='api'` with `persistSession: true` (default), the refresh token is stored in `localStorage` under `${storageKey}_refresh`.
 - In `mode='cookie'`, the browser carries the refresh cookie automatically.
+- A request answered with 401 triggers one refresh, shared by concurrent requests and by the other tabs, then is retried.
+- A network failure or a 5xx answer never signs the user out.
 - Calling `refresh()` rotates the refresh token; the old one becomes invalid immediately.
 - Calling `revokeSession()` revokes server-side and clears local state.
 
-## CSRF (0.10+, cookie mode)
+## CSRF (cookie mode)
 
 When your backend has `session.csrf: true` and is in cookie mode, the SDK automatically reads the `authcore_token_csrf` cookie from `document.cookie` and adds `X-CSRF-Token` to every POST/PUT/PATCH/DELETE request. No app code needed.
 
@@ -113,7 +116,7 @@ function App() {
 
 ### Props
 
-- **`fallback`** — Shown while loading (default: `null`)
+- **`fallback`** — Shown while the session is being restored (default: `null`)
 - **`onUnauthenticated`** — Called when user is not authenticated (e.g. redirect to login)
 - **`children`** — Rendered when authenticated
 
@@ -125,6 +128,7 @@ function App() {
 | `mode` | `'api' \| 'cookie'` | `'api'` | Authentication mode |
 | `persistSession` | `boolean` | `true` | Store token in localStorage (api mode) |
 | `storageKey` | `string` | `'authcore_token'` | localStorage key (api mode) |
+| `csrfCookieName` | `string` | `'authcore_token_csrf'` | Set it to `<cookieName>_csrf` when the server uses a custom `session.cookieName` |
 | `routes` | `object` | see below | Custom route paths |
 | `transformAuthResponse` | `(raw: unknown) => { user, token? }` | — | Map sign-in/sign-up response shape |
 | `transformUser` | `(raw: unknown) => TUser` | — | Map /me response shape |

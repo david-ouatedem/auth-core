@@ -69,30 +69,32 @@ export interface ExpressAuth {
  */
 export function createAuth(config: AuthCoreConfig): ExpressAuth {
   const core = createCoreAuth(config)
-  const cookieName = core.config.session.cookieName ?? 'authcore_token'
+  let cookieName = core.config.session.cookieName ?? 'authcore_token'
 
   return {
     router(routerConfig?: RouterConfig) {
+      // Guards must read the same cookie the routes write.
+      cookieName = routerConfig?.cookieName ?? cookieName
       return createAuthRouter(core, routerConfig)
     },
 
     middleware() {
-      return createAuthMiddleware(core, cookieName) as RequestHandler
+      return (req, res, next) => createAuthMiddleware(core, cookieName)(req, res, next)
     },
 
     optionalMiddleware() {
-      return createOptionalAuthMiddleware(core, cookieName) as RequestHandler
+      return (req, res, next) => createOptionalAuthMiddleware(core, cookieName)(req, res, next)
     },
 
     requireRole(...roles: string[]) {
       return ((req, res, next) => {
         const user = req.user
         if (!user) {
-          res.status(401).json({ error: 'Authentication required' })
+          res.status(401).json({ error: 'Authentication required', code: 'UNAUTHORIZED' })
           return
         }
         if (!roles.includes(user.role)) {
-          res.status(403).json({ error: 'Insufficient permissions' })
+          res.status(403).json({ error: 'Insufficient permissions', code: 'FORBIDDEN' })
           return
         }
         next()

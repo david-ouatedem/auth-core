@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 import { AuthProvider } from '../AuthProvider.js'
+import { useAuth } from '../useAuth.js'
 import { ProtectedRoute } from '../ProtectedRoute.js'
 
 const mockUser = {
@@ -56,6 +57,27 @@ describe('ProtectedRoute', () => {
     await waitFor(() => {
       expect(screen.getByText('Secret Content')).toBeDefined()
     })
+  })
+
+  it('keeps children mounted while a signed-in user runs an operation', async () => {
+    vi.stubGlobal('fetch', mockFetch({ status: 200, body: mockUser }))
+    function Page() {
+      const { refreshUser } = useAuth()
+      const [clicked, setClicked] = React.useState(false)
+      return <button onClick={() => { setClicked(true); void refreshUser() }}>{clicked ? 'Clicked' : 'Refresh'}</button>
+    }
+    render(
+      <AuthProvider baseUrl="http://localhost:3000/auth" mode="cookie">
+        <ProtectedRoute fallback={<div>Loading...</div>}>
+          <Page />
+        </ProtectedRoute>
+      </AuthProvider>,
+    )
+    const button = await screen.findByText('Refresh')
+    vi.stubGlobal('fetch', () => new Promise(() => {}))
+    button.click()
+    await screen.findByText('Clicked')
+    expect(screen.queryByText('Loading...')).toBeNull()
   })
 
   it('calls onUnauthenticated when not authenticated', async () => {

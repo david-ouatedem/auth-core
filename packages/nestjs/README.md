@@ -60,6 +60,21 @@ export class AppModule {}
 
 This registers all auth routes under `/auth` and makes guards available globally.
 
+### Injecting providers into the config
+
+Use `AuthModule.registerAsync()` when the config depends on other NestJS providers, such as a `PrismaService` or `ConfigService`. The factory can be async and returns the same options as `register()`:
+
+```ts
+AuthModule.registerAsync({
+  imports: [PrismaModule, ConfigModule], // modules exporting the injected providers
+  inject: [PrismaService, ConfigService],
+  useFactory: (prisma: PrismaService, config: ConfigService) => ({
+    db: prismaAdapter(prisma),
+    session: { strategy: 'jwt', secret: config.getOrThrow<string>('AUTH_SECRET') },
+  }),
+})
+```
+
 ### Protecting Routes
 
 ```ts
@@ -124,8 +139,14 @@ Additional options:
 |--------|------|---------|-------------|
 | `baseUrl` | `string` | `''` | Base URL for building email links |
 | `useCookies` | `boolean` | `false` | Set/clear an httpOnly cookie on register/login/logout/accept-invitation instead of returning the token in the body |
+| `oauthSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful OAuth callback. In api mode the callback returns JSON unless this is set, in which case it redirects with `#token=…&refreshToken=…` |
+| `magicLinkSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful magic-link sign-in. Same api-mode behavior as `oauthSuccessRedirect` |
 
 Cookie name comes from `session.cookieName` (default `'authcore_token'`). See `@authcore/types` for the full `SessionConfig` shape.
+
+### `AuthModule.registerAsync({ imports?, inject?, useFactory })`
+
+Same as `register()`, with the options returned by `useFactory`. `inject` lists the providers passed to the factory, and `imports` the modules that export them.
 
 ### Guards
 
@@ -139,9 +160,7 @@ Cookie name comes from `session.cookieName` (default `'authcore_token'`). See `@
 
 ```ts
 // main.ts
-import cookieParser from 'cookie-parser'
 const app = await NestFactory.create(AppModule)
-app.use(cookieParser())
 ```
 
 ```ts
@@ -162,7 +181,7 @@ When `useCookies: true`:
 - `POST /auth/logout` clears the cookie.
 - `AuthGuard` / `AuthOptionalGuard` fall back to reading the cookie if no `Authorization: Bearer ...` header is present.
 
-Cookie mode requires `@nestjs/platform-express` (the default) and `cookie-parser` middleware in `main.ts`.
+No `cookie-parser` is needed: AuthCore reads its own cookies.
 
 ### Decorators
 

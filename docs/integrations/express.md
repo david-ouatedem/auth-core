@@ -44,10 +44,6 @@ app.listen(3000)
 For monorepo setups where frontend and backend share the same origin:
 
 ```ts
-import cookieParser from 'cookie-parser'
-
-app.use(cookieParser())
-
 const auth = createAuth({
   db: prismaAdapter(prisma),
   session: {
@@ -65,7 +61,7 @@ app.get('/dashboard', auth.middleware(), (req, res) => {
 })
 ```
 
-Tokens are set as httpOnly cookies instead of returned in the response body. `cookie-parser` is required for the middleware to read incoming cookies — install it alongside `@authcore/express` whenever `useCookies` is enabled.
+Tokens are set as httpOnly cookies instead of returned in the response body. No `cookie-parser` is needed: AuthCore reads its own cookies.
 
 ## API
 
@@ -83,7 +79,7 @@ Returns an object with:
 auth.router({
   useCookies: true,
   cookieName: 'authcore_token',  // optional per-router override (deprecated — prefer session.cookieName)
-  baseUrl: 'https://app.example.com',  // used to build URLs in reset/verify/invite emails
+  baseUrl: 'https://app.example.com',  // public URL of the app, without the mount path
   routes: {
     register: '/register',       // default
     login: '/login',
@@ -96,11 +92,14 @@ auth.router({
     acceptInvitation: '/accept-invitation',
     refresh: '/refresh',
     revoke: '/revoke',
+    // …every other route can be renamed too, see /configuration
   },
 })
 ```
 
-## Refresh Tokens (0.10+)
+The other options (`pages`, `oauthSuccessRedirect`, `magicLinkSuccessRedirect`) are shared by every adapter: see [HTTP options](/configuration#http-options).
+
+## Refresh Tokens
 
 ```ts
 const auth = createAuth({
@@ -123,7 +122,7 @@ app.use('/auth', auth.router())
 
 See [Refresh Tokens](/security/refresh-tokens).
 
-## CSRF Protection (0.10+, cookie mode)
+## CSRF Protection (cookie mode)
 
 ```ts
 const auth = createAuth({

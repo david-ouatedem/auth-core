@@ -1,7 +1,7 @@
 {
   "name": "@authcore/core",
   "version": "0.12.0",
-  "description": "Framework-agnostic authentication core for AuthCore",
+  "description": "Self-hosted authentication for Node.js: register/login, JWT + rotating refresh tokens, email verification, password reset, invitations, magic links, OAuth and TOTP 2FA. Framework-agnostic core with a published threat model.",
   "license": "MIT",
   "author": "David Ouatedem",
   "repository": {
@@ -14,26 +14,49 @@
     "authentication",
     "authcore",
     "jwt",
-    "bcrypt"
+    "bcrypt",
+    "typescript",
+    "refresh-token",
+    "oauth",
+    "2fa",
+    "totp",
+    "magic-link",
+    "rbac",
+    "csrf",
+    "password-reset",
+    "email-verification",
+    "devise",
+    "nodejs",
+    "self-hosted"
   ],
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "AGENTS.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "publishConfig": {
     "access": "public"
   },
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -42,7 +65,7 @@
     "@authcore/types": "workspace:^",
     "bcryptjs": "^2.4.3",
     "jsonwebtoken": "^9.0.2",
-    "zod": "^3.23.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.3",
@@ -50,5 +73,9 @@
     "@types/node": "^20.0.0",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"
+  },
+  "homepage": "https://david-ouatedem.github.io/auth-core/",
+  "bugs": {
+    "url": "https://github.com/david-ouatedem/auth-core/issues"
   }
 }

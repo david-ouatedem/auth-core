@@ -125,9 +125,15 @@ interface PrismaUserRecord {
   updatedAt: Date
 }
 
-interface PrismaClientLike {
+/**
+ * The parts of a generated PrismaClient the adapter uses.
+ *
+ * `type` parameters are `any` on purpose: each app generates its own `TokenType` enum, which a
+ * plain `string` is not assignable to, so anything narrower rejects real clients.
+ */
+export interface PrismaClientLike {
   user: {
-    findUnique(args: { where: { email?: string; id?: string } }): Promise<PrismaUserRecord | null>
+    findUnique(args: { where: { email: string } | { id: string } }): Promise<PrismaUserRecord | null>
     create(args: { data: { email: string; passwordHash: string; role?: string } }): Promise<PrismaUserRecord>
     update(args: {
       where: { id: string }
@@ -146,7 +152,8 @@ interface PrismaClientLike {
     create(args: {
       data: {
         userId: string
-        type: string
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        type: any
         token: string
         expiresAt: Date
       }
@@ -166,11 +173,9 @@ interface PrismaClientLike {
       expiresAt: Date
       createdAt: Date
     } | null>
-    delete(args: { where: { id: string } }): Promise<unknown>
     deleteMany(args: {
-      where:
-        | { expiresAt: { lt: Date } }
-        | { userId: string; type: string }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      where: { id?: string; userId?: string; type?: any; expiresAt?: { lt: Date } }
     }): Promise<{ count: number }>
   }
   oAuthAccount: {
@@ -195,6 +200,7 @@ interface PrismaClientLike {
         expiresAt: Date | null
       }>
     }): Promise<PrismaOAuthAccountRecord>
+    deleteMany(args: { where: { userId: string } }): Promise<{ count: number }>
   }
 }
 
@@ -283,8 +289,9 @@ export function prismaAdapter(prisma: PrismaClientLike): DatabaseAdapter {
       return mapToken(token)
     },
 
-    async deleteToken(id: string): Promise<void> {
-      await prisma.token.delete({ where: { id } })
+    async deleteToken(id: string): Promise<boolean> {
+      const { count } = await prisma.token.deleteMany({ where: { id } })
+      return count > 0
     },
 
     async deleteExpiredTokens(): Promise<void> {
@@ -314,6 +321,10 @@ export function prismaAdapter(prisma: PrismaClientLike): DatabaseAdapter {
         },
       })
       return mapOAuthAccount(row)
+    },
+
+    async deleteOAuthAccountsByUser(userId: string): Promise<void> {
+      await prisma.oAuthAccount.deleteMany({ where: { userId } })
     },
 
     async updateOAuthAccount(

@@ -94,6 +94,7 @@ export type PublicUser = Omit<User, 'passwordHash' | 'twoFactorSecret'>
 /** Configuration for the AuthCore session/JWT strategy. */
 export interface SessionConfig {
   strategy: 'jwt'
+  /** Signing secret, at least 32 characters. `createAuth` throws if it is shorter. */
   secret: string
   /** Access-token (JWT) expiry. Default: `'7d'`. With refresh tokens enabled, use a shorter value like `'15m'`. */
   expiresIn?: string
@@ -138,16 +139,25 @@ export interface EmailConfig {
   templates?: EmailTemplates
 }
 
+export type FailedLoginReason =
+  | 'INVALID_CREDENTIALS'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'INVALID_TWO_FACTOR_CODE'
+
 /** Optional lifecycle callbacks. */
 export interface AuthCallbacks {
   onSignUp?: (user: PublicUser) => void | Promise<void>
   onSignIn?: (user: PublicUser) => void | Promise<void>
   onSignOut?: (userId: string) => void | Promise<void>
+  /** Fires when an email is confirmed through a verification link. */
+  onEmailVerified?: (user: PublicUser) => void | Promise<void>
+  /** Fires after an invitation email is sent. `inviter` is null when server code invited directly. */
+  onInvite?: (invited: PublicUser, inviter: PublicUser | null) => void | Promise<void>
   onPasswordReset?: (user: PublicUser) => void | Promise<void>
   onTokenRefresh?: (user: PublicUser) => void | Promise<void>
   onFailedLogin?: (
     email: string,
-    reason: 'INVALID_CREDENTIALS' | 'EMAIL_NOT_VERIFIED',
+    reason: FailedLoginReason,
   ) => void | Promise<void>
 }
 
@@ -161,7 +171,11 @@ export interface DatabaseAdapter {
   updateUser(id: string, data: Partial<Omit<User, 'id' | 'createdAt'>>): Promise<User>
   createToken(data: CreateTokenInput): Promise<Token>
   findToken(rawToken: string, type: TokenType): Promise<Token | null>
-  deleteToken(id: string): Promise<void>
+  /**
+   * Delete a token row. Must resolve to `true` only if this call removed it: single-use
+   * tokens rely on that to reject concurrent replays.
+   */
+  deleteToken(id: string): Promise<boolean>
   deleteExpiredTokens(): Promise<void>
   /**
    * Delete every token of a given type for a single user. Used by
@@ -174,6 +188,8 @@ export interface DatabaseAdapter {
   findOAuthAccount(provider: string, providerAccountId: string): Promise<OAuthAccount | null>
   /** Create a new linked OAuth account row. */
   createOAuthAccount(data: CreateOAuthAccountInput): Promise<OAuthAccount>
+  /** Unlink every OAuth account of a user. */
+  deleteOAuthAccountsByUser(userId: string): Promise<void>
   /** Update the access/refresh token + expiry on an existing OAuth account (post-refresh). */
   updateOAuthAccount(
     id: string,
@@ -248,6 +264,18 @@ export interface AuthCoreConfig {
   }
   rbac?: {
     defaultRole?: string
+    /**
+     * Decide who may invite whom through the `/invite` route. By default an inviter can only
+     * grant `defaultRole` or their own role.
+     *
+     * ```ts
+     * canInvite: (inviter) => inviter.role === 'admin'
+     * ```
+     */
+    canInvite?: (
+      inviter: PublicUser,
+      invitation: { email: string; role: string },
+    ) => boolean | Promise<boolean>
   }
   /**
    * Display name for your app, shown by authenticator apps when the user adds

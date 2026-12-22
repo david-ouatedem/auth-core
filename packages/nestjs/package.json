@@ -1,21 +1,32 @@
 {
   "name": "@authcore/nestjs",
   "version": "0.12.0",
-  "description": "NestJS adapter for AuthCore. Dynamic module, guards, and decorators.",
+  "description": "NestJS authentication module with AuthGuard, RolesGuard and decorators: JWT, refresh tokens, email verification, password reset, OAuth and 2FA (AuthCore)",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "AGENTS.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -25,8 +36,8 @@
     "@authcore/types": "workspace:^"
   },
   "peerDependencies": {
-    "@nestjs/common": "^10.0.0 || ^11.0.0",
-    "@nestjs/core": "^10.0.0 || ^11.0.0",
+    "@nestjs/common": "^10.0.0 || ^11.0.0 || ^12.0.0",
+    "@nestjs/core": "^10.0.0 || ^11.0.0 || ^12.0.0",
     "reflect-metadata": "^0.1.13 || ^0.2.0"
   },
   "devDependencies": {
@@ -63,6 +74,16 @@
     "nest",
     "guard",
     "rbac",
-    "jwt"
-  ]
+    "jwt",
+    "authcore",
+    "typescript",
+    "decorator"
+  ],
+  "homepage": "https://david-ouatedem.github.io/auth-core/",
+  "bugs": {
+    "url": "https://github.com/david-ouatedem/auth-core/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

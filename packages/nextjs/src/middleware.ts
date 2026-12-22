@@ -8,8 +8,8 @@ export interface AuthMiddlewareOptions {
    */
   cookieName?: string
   /**
-   * Paths that should be accessible without a session. Supports exact match
-   * and prefix match via trailing slash. Default: `['/login', '/signup', '/']`.
+   * Paths that should be accessible without a session. Each one also covers
+   * the paths below it, except `'/'`. `loginUrl` is always accessible. Default: `['/login', '/signup', '/']`.
    */
   publicRoutes?: string[]
   /**
@@ -60,14 +60,14 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions = {}) {
   return function middleware(request: NextRequest): NextResponse {
     const { pathname } = request.nextUrl
 
-    if (isPublic(pathname, publicRoutes)) return NextResponse.next()
+    if (isPublic(pathname, [...publicRoutes, loginUrl])) return NextResponse.next()
 
     const hasSession = request.cookies.get(cookieName)?.value
     if (hasSession) return NextResponse.next()
 
     const redirect = request.nextUrl.clone()
     redirect.pathname = loginUrl
-    if (returnTo && pathname !== loginUrl) {
+    if (returnTo) {
       redirect.searchParams.set('next', pathname)
     }
     return NextResponse.redirect(redirect)
@@ -75,12 +75,10 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions = {}) {
 }
 
 function isPublic(pathname: string, publicRoutes: string[]): boolean {
-  for (const route of publicRoutes) {
-    if (route === pathname) return true
-    // Trailing slash = prefix match (e.g. '/api/auth/' matches '/api/auth/login').
-    // We also allow the no-slash form to prefix-match — `/api/auth` matches
-    // `/api/auth/anything`. This is the intuitive default for users.
-    if (pathname === route || pathname.startsWith(`${route}/`)) return true
-  }
-  return false
+  return publicRoutes.some((route) => {
+    // '/' alone is the home page, not a prefix of everything.
+    if (route === '/') return pathname === '/'
+    const base = route.replace(/\/+$/, '')
+    return pathname === base || pathname.startsWith(`${base}/`)
+  })
 }

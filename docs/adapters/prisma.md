@@ -44,32 +44,63 @@ Add the AuthCore models to your Prisma schema:
 
 ```prisma
 model User {
-  id            String   @id @default(uuid())
-  email         String   @unique
-  passwordHash  String
-  emailVerified Boolean  @default(false)
-  role          String   @default("user")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-  tokens        Token[]
+  id               String         @id @default(uuid())
+  email            String         @unique
+  passwordHash     String
+  emailVerified    Boolean        @default(false)
+  role             String         @default("user")
+  twoFactorEnabled Boolean        @default(false)
+  /// Base32-encoded TOTP secret. NULL means 2FA is not enrolled.
+  twoFactorSecret  String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  tokens           Token[]
+  oauthAccounts    OAuthAccount[]
+}
+
+model OAuthAccount {
+  id                String    @id @default(uuid())
+  userId            String
+  /// Stable provider id, e.g. "google", "github".
+  provider          String
+  /// The user's identifier at the provider (Google's `sub`, GitHub's numeric id, etc.).
+  providerAccountId String
+  accessToken       String
+  refreshToken      String?
+  expiresAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
 }
 
 model Token {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   userId    String
-  type      String
-  token     String   @unique
+  type      TokenType
+  /// SHA-256 hash of the raw token. Never store the raw token.
+  token     String    @unique
   expiresAt DateTime
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([type, expiresAt])
+  @@index([userId, type])
+}
+
+enum TokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  SESSION
+  INVITATION
+  REFRESH
+  MAGIC_LINK
+  RECOVERY_CODE
 }
 ```
 
-> **Note:** `type` is stored as a plain `String` rather than a Prisma enum. The adapter's internal
-> `toCoreTokenType` validator enforces that only valid values (`EMAIL_VERIFICATION`, `PASSWORD_RESET`,
-> `SESSION`, `INVITATION`) are accepted at runtime.
 
 Then sync with your database:
 

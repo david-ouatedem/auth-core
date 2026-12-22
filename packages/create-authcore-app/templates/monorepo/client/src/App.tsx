@@ -1,5 +1,5 @@
 import { AuthProvider, useAuth } from '@authcore/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 function Login() {
   const { signIn } = useAuth()
@@ -70,7 +70,14 @@ function AppContent() {
   const { isAuthenticated, isLoading } = useAuth()
   const [page, setPage] = useState<'login' | 'register'>('login')
 
-  if (isLoading) return <p>Loading...</p>
+  // Only wait for the initial session check: `isLoading` is also true while a form is submitting,
+  // and unmounting the form then would lose its input and error message.
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (!isLoading) setReady(true)
+  }, [isLoading])
+
+  if (!ready) return <p>Loading...</p>
 
   if (isAuthenticated) return <Dashboard />
 
