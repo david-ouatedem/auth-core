@@ -468,6 +468,7 @@ describeIf('@authcore/fastify — extended flows', () => {
       db: prismaAdapter(prisma),
       session: { strategy: 'jwt', secret: AUTH_SECRET, expiresIn: '1h' },
       features: ['invitation'],
+      rbac: { canInvite: () => true },
       email: { provider: capture.provider, from: 'auth@test.com' },
     })
 
@@ -775,6 +776,7 @@ describeIf('@authcore/fastify OAuth (0.11)', () => {
     const cbRes = await oauthApp.inject({
       method: 'GET',
       url: `/auth/oauth/google/callback?code=remote-code&state=${encodeURIComponent(state)}`,
+      headers: { cookie: String(startRes.headers['set-cookie']) },
     })
     expect(cbRes.statusCode).toBe(200)
     const body = cbRes.json()
@@ -805,6 +807,7 @@ describeIf('@authcore/fastify OAuth (0.11)', () => {
     const cbRes = await oauthApp.inject({
       method: 'GET',
       url: `/auth/oauth/google/callback?code=remote-code&state=${encodeURIComponent(state)}`,
+      headers: { cookie: String(startRes.headers['set-cookie']) },
     })
     expect(cbRes.statusCode).toBe(302)
     expect(cbRes.headers['location']).toBe('/dashboard')
@@ -814,5 +817,49 @@ describeIf('@authcore/fastify OAuth (0.11)', () => {
     expect(cookies.some((c) => c.startsWith('authcore_token_refresh='))).toBe(true)
     expect(cookies.some((c) => c.startsWith('authcore_token_csrf='))).toBe(true)
     await oauthApp.close()
+  })
+})
+
+// ---- 1.0: wiring of the shared HTTP handler ----
+
+describeIf('@authcore/fastify 1.0', () => {
+  beforeEach(async () => {
+    await prisma.token.deleteMany()
+    await prisma.user.deleteMany()
+  })
+
+  it('works in cookie mode without @fastify/cookie, and guards honour the plugin cookieName', async () => {
+    const auth = createAuth({ db: prismaAdapter(prisma), session: { strategy: 'jwt', secret: AUTH_SECRET } })
+    const app = Fastify()
+    await app.register(auth.plugin({ useCookies: true, cookieName: 'custom' }), { prefix: '/auth' })
+    app.get('/private', { preHandler: [auth.authRequired()] }, async (request) => request.user)
+
+    const registered = await app.inject({
+      method: 'POST',
+      url: '/auth/register',
+      payload: { email: 'jar@example.com', password: 'password123' },
+    })
+    expect(registered.cookies.map((c) => c.name)).toEqual(['custom', 'custom_refresh'])
+    const cookies = Object.fromEntries(registered.cookies.map((c) => [c.name, c.value]))
+    const res = await app.inject({ url: '/private', cookies })
+    expect(res.json().email).toBe('jar@example.com')
+    await app.close()
+  })
+
+  it('accepts the form Apple posts, without changing how the rest of the app parses forms', async () => {
+    const auth = createAuth({
+      db: prismaAdapter(prisma),
+      session: { strategy: 'jwt', secret: AUTH_SECRET },
+      oauth: { google: makeFakeFastifyProvider({}) },
+    })
+    const app = Fastify()
+    await app.register(auth.plugin({ baseUrl: 'http://localhost' }), { prefix: '/auth' })
+    app.post('/form', async () => ({}))
+    const form = { payload: 'code=c&state=s', headers: { 'content-type': 'application/x-www-form-urlencoded' } }
+    const res = await app.inject({ method: 'POST', url: '/auth/oauth/google/callback', ...form })
+    expect(res.statusCode).toBe(303)
+    expect(res.headers['location']).toBe('http://localhost/auth/oauth/google/callback?code=c&state=s')
+    expect((await app.inject({ method: 'POST', url: '/form', ...form })).statusCode).toBe(415)
+    await app.close()
   })
 })

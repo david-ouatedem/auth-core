@@ -34,10 +34,16 @@ export interface AuthWebServiceResponseInterface<TUser extends PublicUser = Publ
   signUp(params: { email: string; password: string }): Promise<AuthResponse<TUser>>
   signOut(): Promise<void>
   verifyEmail(token: string): Promise<void>
+  /** Ask for a new verification email. Resolves whether or not the account exists. */
+  resendVerification(email: string): Promise<void>
   forgotPassword(email: string): Promise<void>
   resetPassword(token: string, password: string): Promise<void>
   invite(email: string, role?: string): Promise<void>
   acceptInvitation(token: string, password: string): Promise<AuthResponse<TUser>>
+  /**
+   * Load the current user, renewing an expired access token if possible. Signs out locally only
+   * when the server rejects the session, not on network failures.
+   */
   refreshUser(): Promise<void>
   /** Exchange the current refresh token for a new JWT (+ rotated refresh token). */
   refresh(): Promise<AuthResponse<TUser>>
@@ -61,8 +67,11 @@ export interface AuthWebServiceResponseInterface<TUser extends PublicUser = Publ
    * - Cookie mode: cookies are already set; this fetches `/me`.
    * - API mode: reads `#token=...&refreshToken=...` from the URL fragment (server must
    *   be configured with `oauthSuccessRedirect` for this to work), then fetches `/me`.
+   *
+   * Resolves to a 2FA challenge when the account has it enabled: pass its `challengeToken` to
+   * `verifyTwoFactor`.
    */
-  handleOAuthCallback(): Promise<void>
+  handleOAuthCallback(): Promise<TwoFactorChallengeResponse | void>
   /**
    * Send a magic-link email to start a passwordless sign-in. Always resolves
    * successfully — the server returns 200 whether the email exists or not
@@ -82,8 +91,11 @@ export interface AuthWebServiceResponseInterface<TUser extends PublicUser = Publ
    * the fragment, populates state, and clears the fragment.
    *
    * In cookie mode after a server-side redirect, calls `/me`.
+   *
+   * Resolves to a 2FA challenge when the account has it enabled: pass its `challengeToken` to
+   * `verifyTwoFactor`.
    */
-  handleMagicLinkCallback(): Promise<void>
+  handleMagicLinkCallback(): Promise<TwoFactorChallengeResponse | void>
   /**
    * Begin 2FA enrollment (authed). Returns the TOTP secret, an `otpauth://`
    * URL for QR rendering, and 10 single-use recovery codes the user MUST

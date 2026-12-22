@@ -464,6 +464,7 @@ describeIf('@authcore/express — extended flows', () => {
       db: prismaAdapter(prisma),
       session: { strategy: 'jwt', secret: AUTH_SECRET, expiresIn: '1h' },
       features: ['invitation'],
+      rbac: { canInvite: () => true },
       email: { provider: capture.provider, from: 'auth@test.com' },
     })
 
@@ -916,6 +917,7 @@ describeIf('@authcore/express OAuth (0.11)', () => {
     // Step 2: simulate provider callback
     const cbRes = await request(oauthApp)
       .get('/auth/oauth/google/callback')
+      .set('Cookie', startRes.headers['set-cookie']!)
       .query({ code: 'remote-code', state })
 
     expect(cbRes.status).toBe(200)
@@ -957,6 +959,7 @@ describeIf('@authcore/express OAuth (0.11)', () => {
 
     const cbRes = await request(oauthApp)
       .get('/auth/oauth/google/callback')
+      .set('Cookie', startRes.headers['set-cookie']!)
       .query({ code: 'remote-code', state })
 
     expect(cbRes.status).toBe(302)
@@ -992,6 +995,7 @@ describeIf('@authcore/express OAuth (0.11)', () => {
 
     const cbRes = await request(oauthApp)
       .get('/auth/oauth/google/callback')
+      .set('Cookie', startRes.headers['set-cookie']!)
       .query({ code: 'x', state })
 
     expect(cbRes.status).toBe(409)
@@ -1014,6 +1018,7 @@ describeIf('@authcore/express OAuth (0.11)', () => {
 
     const cbRes = await request(oauthApp)
       .get('/auth/oauth/google/callback')
+      .set('Cookie', startRes.headers['set-cookie']!)
       .query({ code: 'x', state })
 
     expect(cbRes.status).toBe(502)
@@ -1046,15 +1051,13 @@ describeIf('@authcore/express magic-link (0.12)', () => {
     expect(res.status).toBe(200)
     expect(capture.sent).toHaveLength(1)
     const sent = capture.last()!
-    // The URL is built from baseUrl + paths.consumeMagicLink. The router doesn't
-    // know it's mounted at /auth — apps that mount with a prefix should pass it
-    // as part of baseUrl. Same convention as /forgot-password emails.
-    expect(sent.html).toContain('http://localhost/magic-link/consume?token=')
+    // The mount path is part of the link, since it must reach this API.
+    expect(sent.html).toContain('http://localhost/auth/magic-link/consume?token=')
 
-    // A user was auto-created with emailVerified=true
+    // A user was auto-created, unverified until the link is used
     const user = await prisma.user.findUnique({ where: { email: 'newmagic@example.com' } })
     expect(user).not.toBeNull()
-    expect(user!.emailVerified).toBe(true)
+    expect(user!.emailVerified).toBe(false)
   })
 
   it('always returns 200 for unknown emails (enumeration-safe) when autoCreate creates user', async () => {
@@ -1148,5 +1151,62 @@ describeIf('@authcore/express magic-link (0.12)', () => {
     const res = await request(mlApp).post('/auth/magic-link').send({ email: 'x@y.com' })
     expect(res.status).toBe(500)
     expect(res.body.code).toBe('FEATURE_DISABLED')
+  })
+})
+
+// ---- 1.0: wiring of the shared HTTP handler ----
+
+describeIf('@authcore/express 1.0', () => {
+  beforeEach(async () => {
+    await prisma.token.deleteMany()
+    await prisma.oAuthAccount.deleteMany()
+    await prisma.user.deleteMany()
+  })
+
+  const session = { strategy: 'jwt' as const, secret: AUTH_SECRET }
+
+  it('works in cookie mode without cookie-parser, and guards honour the router cookieName', async () => {
+    const auth = createAuth({ db: prismaAdapter(prisma), session })
+    const guard = auth.middleware() // created before the router on purpose
+    const app = express()
+    app.use(express.json())
+    app.use('/auth', auth.router({ useCookies: true, cookieName: 'custom' }))
+    app.get('/private', guard, (req, res) => void res.json(req.user))
+
+    const agent = request.agent(app)
+    await agent.post('/auth/register').send({ email: 'jar@example.com', password: 'password123' }).expect(201)
+    expect((await agent.get('/private')).body.email).toBe('jar@example.com')
+    await agent.post('/auth/logout').expect(200)
+    await agent.get('/private').expect(401)
+  })
+
+  it('forwards database failures to the error handler instead of hanging', async () => {
+    const db = { ...prismaAdapter(prisma) }
+    const auth = createAuth({ db, session })
+    const app = express()
+    app.use(express.json())
+    app.use('/auth', auth.router())
+    app.get('/private', auth.middleware(), (_req, res) => void res.json({}))
+    app.get('/optional', auth.optionalMiddleware(), (_req, res) => void res.json({}))
+    app.use((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(503).end()
+    })
+    const { body } = await request(app).post('/auth/register').send({ email: 'db@example.com', password: 'password123' })
+    db.findUserById = async () => {
+      throw new Error('database down')
+    }
+    for (const path of ['/private', '/optional']) {
+      await request(app).get(path).set('Authorization', `Bearer ${body.token}`).timeout(2000).expect(503)
+    }
+  })
+
+  it('accepts the form Apple posts to the OAuth callback', async () => {
+    const auth = createAuth({ db: prismaAdapter(prisma), session, oauth: { google: makeFakeProvider() } })
+    const app = express()
+    app.use(express.json())
+    app.use('/auth', auth.router({ baseUrl: 'http://localhost' }))
+    const res = await request(app).post('/auth/oauth/google/callback').type('form').send({ code: 'c', state: 's' })
+    expect(res.status).toBe(303)
+    expect(res.headers['location']).toBe('http://localhost/auth/oauth/google/callback?code=c&state=s')
   })
 })

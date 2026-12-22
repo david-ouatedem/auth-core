@@ -18,6 +18,9 @@ export interface MicrosoftProviderConfig {
   tenant?: 'common' | 'organizations' | 'consumers' | (string & {})
 }
 
+/** Tenant id Microsoft uses for every personal account. */
+const PERSONAL_ACCOUNTS_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad'
+const MULTI_TENANT = new Set(['common', 'organizations'])
 const DEFAULT_SCOPES = ['openid', 'profile', 'email']
 
 /**
@@ -36,13 +39,15 @@ const DEFAULT_SCOPES = ['openid', 'profile', 'email']
  * - Reads the user's email + name from the OpenID Connect `id_token` claims
  *   (no extra Graph call needed). Falls back to `/me` on Microsoft Graph if
  *   the id_token is missing the email.
- * - Microsoft does not have a `email_verified` flag in the id_token, so we
- *   treat the email as verified (Microsoft verifies emails before issuing
- *   accounts) — this matches the practice of other providers.
+ * - The email claim of a work/school account is set by that tenant's admin and is NOT proof of
+ *   ownership (the "nOAuth" attack). It is only reported as verified for personal accounts, when
+ *   `tenant` pins a specific tenant you trust, or when the optional `xms_edov` claim confirms it.
+ *   Add `xms_edov` in the app registration (Token configuration) to link multi-tenant accounts.
  */
 export function createMicrosoftProvider(config: MicrosoftProviderConfig): OAuthProvider {
   const scopes = config.scopes ?? DEFAULT_SCOPES
   const tenant = config.tenant ?? 'common'
+  const trustsTenant = !MULTI_TENANT.has(tenant)
   const base = `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0`
 
   return {
@@ -96,18 +101,25 @@ export function createMicrosoftProvider(config: MicrosoftProviderConfig): OAuthP
 
     getUserInfo: async (accessToken, idToken) => {
       // Prefer id_token claims (no extra network call).
+      let subject: string | null = null
       if (idToken) {
         const claims = decodeIdTokenClaims(idToken)
         if (claims && typeof claims['sub'] === 'string') {
+          subject = claims['sub']
+          const claimedEmail = typeof claims['email'] === 'string' ? claims['email'] : null
           const email =
-            (typeof claims['email'] === 'string' && claims['email']) ||
+            claimedEmail ||
             (typeof claims['preferred_username'] === 'string' && claims['preferred_username']) ||
             null
           if (email) {
             return {
               id: claims['sub'],
               email,
-              emailVerified: true,
+              emailVerified:
+                claimedEmail !== null &&
+                (trustsTenant ||
+                  claims['tid'] === PERSONAL_ACCOUNTS_TENANT ||
+                  [true, 1, '1', 'true'].includes(claims['xms_edov'] as boolean)),
               ...(typeof claims['name'] === 'string' ? { name: claims['name'] } : {}),
             }
           }
@@ -132,9 +144,10 @@ export function createMicrosoftProvider(config: MicrosoftProviderConfig): OAuthP
         throw new Error('Microsoft account has no email or userPrincipalName')
       }
       return {
-        id: me.id,
+        // Keep the id_token subject when there is one: Graph uses a different identifier.
+        id: subject ?? me.id,
         email,
-        emailVerified: true,
+        emailVerified: trustsTenant && Boolean(me.mail),
         ...(me.displayName ? { name: me.displayName } : {}),
       }
     },

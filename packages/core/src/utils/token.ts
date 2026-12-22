@@ -1,4 +1,4 @@
-import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import jwt from 'jsonwebtoken'
 
 /**
@@ -53,9 +53,9 @@ export function hashToken(rawToken: string): string {
  * @returns true if the strings are equal
  */
 export function safeCompareTokens(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
   return timingSafeEqual(bufA, bufB)
 }
 
@@ -63,8 +63,15 @@ export interface JwtPayload {
   sub: string
   email: string
   role: string
+  /** Fingerprint of the password hash at issue time. Changing the password invalidates the token. */
+  pwv?: string
   iat?: number
   exp?: number
+}
+
+/** Keyed fingerprint of a password hash, safe to embed in a JWT. */
+export function passwordFingerprint(passwordHash: string, secret: string): string {
+  return createHmac('sha256', secret).update(`pwv:${passwordHash}`).digest('base64url').slice(0, 22)
 }
 
 /**
@@ -96,6 +103,8 @@ export function verifyJwt(token: string, secret: string): JwtPayload | null {
   try {
     const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] })
     if (typeof decoded === 'string') return null
+    // Scoped tokens (2FA challenges) are not sessions, even though they share the secret.
+    if ('scope' in decoded) return null
     return decoded as JwtPayload
   } catch {
     return null

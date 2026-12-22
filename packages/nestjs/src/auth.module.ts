@@ -1,6 +1,7 @@
 import { Module, Global } from '@nestjs/common'
 import type { DynamicModule, FactoryProvider, ModuleMetadata, Provider } from '@nestjs/common'
-import { createAuth as createCoreAuth } from '@authcore/core'
+import { createAuth as createCoreAuth, DEFAULT_COOKIE_NAME } from '@authcore/core'
+import type { AuthHttpOptions } from '@authcore/core'
 import type { AuthCoreConfig } from '@authcore/types'
 import { AuthController } from './auth.controller.js'
 import { AuthGuard } from './auth.guard.js'
@@ -15,16 +16,10 @@ import {
   AUTH_CSRF_ENABLED,
 } from './constants.js'
 
-export interface AuthModuleOptions extends AuthCoreConfig {
-  /** Base URL used to build links in emails (e.g. 'https://myapp.com') */
-  baseUrl?: string
-  /**
-   * When true, the controller sets/clears an httpOnly cookie on
-   * register/login/logout/accept-invitation. Requires `@nestjs/platform-express`
-   * and `cookie-parser` middleware registered in `main.ts`.
-   */
-  useCookies?: boolean
-}
+/** `useCookies` requires `@nestjs/platform-express`, the default platform. */
+export interface AuthModuleOptions
+  extends AuthCoreConfig,
+    Omit<AuthHttpOptions, 'routes' | 'cookieName'> {}
 
 export interface AuthModuleAsyncOptions
   extends Pick<ModuleMetadata, 'imports'>,
@@ -42,12 +37,20 @@ const sharedProviders: Provider[] = [
   {
     provide: AUTH_MODULE_OPTIONS,
     inject: [AUTH_CONFIG],
-    useFactory: (options: AuthModuleOptions) => ({ baseUrl: options.baseUrl ?? '' }),
+    useFactory: (options: AuthModuleOptions): AuthHttpOptions => ({
+      baseUrl: options.baseUrl ?? '',
+      useCookies: options.useCookies ?? false,
+      ...(options.pages ? { pages: options.pages } : {}),
+      ...(options.oauthSuccessRedirect ? { oauthSuccessRedirect: options.oauthSuccessRedirect } : {}),
+      ...(options.magicLinkSuccessRedirect
+        ? { magicLinkSuccessRedirect: options.magicLinkSuccessRedirect }
+        : {}),
+    }),
   },
   {
     provide: AUTH_COOKIE_NAME,
     inject: [AUTH_CONFIG],
-    useFactory: (options: AuthModuleOptions) => options.session.cookieName ?? 'authcore_token',
+    useFactory: (options: AuthModuleOptions) => options.session.cookieName ?? DEFAULT_COOKIE_NAME,
   },
   {
     provide: AUTH_USE_COOKIES,

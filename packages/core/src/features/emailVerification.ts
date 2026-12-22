@@ -1,4 +1,5 @@
-import type { DatabaseAdapter, EmailAdapter, EmailTemplate, Token } from '@authcore/types'
+import type { DatabaseAdapter, EmailAdapter, EmailTemplate, User } from '@authcore/types'
+import { consumeToken } from './consumeToken.js'
 import { generateOpaqueToken, hashToken } from '../utils/token.js'
 import { defaultVerifyEmailTemplate } from './templates.js'
 
@@ -27,6 +28,8 @@ export async function createEmailVerification(params: {
   const rawToken = generateOpaqueToken()
   const hashedToken = hashToken(rawToken)
 
+  // Only the latest link should work.
+  await db.deleteTokensByUserAndType(userId, 'EMAIL_VERIFICATION')
   await db.createToken({
     userId,
     type: 'EMAIL_VERIFICATION',
@@ -56,20 +59,15 @@ export async function createEmailVerification(params: {
 export async function verifyEmail(params: {
   rawToken: string
   db: DatabaseAdapter
-}): Promise<void> {
+}): Promise<User> {
   const { rawToken, db } = params
 
-  const tokenRecord: Token | null = await db.findToken(rawToken, 'EMAIL_VERIFICATION')
+  const tokenRecord = await consumeToken({
+    rawToken,
+    type: 'EMAIL_VERIFICATION',
+    db,
+    errorMessage: 'Invalid or expired verification token',
+  })
 
-  if (!tokenRecord) {
-    throw new Error('Invalid or expired verification token')
-  }
-
-  if (tokenRecord.expiresAt < new Date()) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired verification token')
-  }
-
-  await db.updateUser(tokenRecord.userId, { emailVerified: true })
-  await db.deleteToken(tokenRecord.id)
+  return db.updateUser(tokenRecord.userId, { emailVerified: true })
 }

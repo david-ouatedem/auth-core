@@ -1,12 +1,13 @@
 import { z } from 'zod'
 
-const emailSchema = z.string().email('Invalid email address')
+const emailSchema = z.string().trim().email('Invalid email address')
 
 const passwordSchema = (minLength: number) =>
   z
     .string()
     .min(minLength, `Password must be at least ${minLength} characters`)
-    .max(72, 'Password must be at most 72 characters') // bcrypt max
+    // bcrypt ignores everything past 72 bytes, so longer input must be rejected, not truncated.
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= 72, 'Password must be at most 72 bytes')
 
 /** Schema for POST /register */
 export const registerSchema = (minPasswordLength = 8) =>
@@ -50,6 +51,11 @@ export const acceptInvitationSchema = (minPasswordLength = 8) =>
     token: z.string().min(1, 'Token is required'),
     password: passwordSchema(minPasswordLength),
   })
+
+/** Schema for POST /resend-verification */
+export const resendVerificationSchema = z.object({
+  email: emailSchema,
+})
 
 /** Schema for POST /magic-link/send */
 export const sendMagicLinkSchema = z.object({

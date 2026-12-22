@@ -1,11 +1,13 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import type {
   DatabaseAdapter,
   OAuthAccount,
   OAuthProvider,
   User,
 } from '@authcore/types'
-import { generateOpaqueToken, generatePkceVerifier, pkceChallenge } from '../utils/token.js'
+import { findUserByEmail, normalizeEmail } from '../utils/email.js'
+import { generateOpaqueToken, pkceChallenge, safeCompareTokens } from '../utils/token.js'
+import { claimUnverifiedAccount } from './claimAccount.js'
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 const OAUTH_NO_PASSWORD_SENTINEL = '!OAUTH_NO_PASSWORD'
@@ -17,16 +19,22 @@ const OAUTH_NO_PASSWORD_SENTINEL = '!OAUTH_NO_PASSWORD'
  * Carries everything the callback needs to verify the round-trip:
  *   - nonce: defense in depth (a random per-request id).
  *   - provider: must match the provider that received the callback.
- *   - codeVerifier: PKCE verifier; the provider already saw its challenge.
  *   - redirectUri: must equal what was sent at start time, per OAuth 2.0 §10.6.
  *   - issuedAt: TTL guard (10 min) — auth codes are short-lived anyway.
  */
 interface OAuthStateEnvelope {
   nonce: string
   provider: string
-  codeVerifier: string
   redirectUri: string
   issuedAt: number
+}
+
+/**
+ * The state travels through URLs and is only signed, not encrypted. Deriving the PKCE verifier
+ * from the nonce keeps it off the wire without needing server-side storage.
+ */
+function derivePkceVerifier(nonce: string, secret: string): string {
+  return createHmac('sha256', secret).update(`pkce:${nonce}`).digest('base64url')
 }
 
 /** base64url(envelope) + '.' + base64url(hmac(envelope)) */
@@ -43,16 +51,12 @@ function verifyEnvelope(signed: string, secret: string): OAuthStateEnvelope | nu
   const payload = signed.slice(0, dot)
   const sig = signed.slice(dot + 1)
   const expected = createHmac('sha256', secret).update(payload).digest('base64url')
-  // Timing-safe compare
-  const sigBuf = Buffer.from(sig, 'utf8')
-  const expBuf = Buffer.from(expected, 'utf8')
-  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return null
+  if (!safeCompareTokens(sig, expected)) return null
   try {
     const env = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Partial<OAuthStateEnvelope>
     if (
       typeof env.nonce !== 'string' ||
       typeof env.provider !== 'string' ||
-      typeof env.codeVerifier !== 'string' ||
       typeof env.redirectUri !== 'string' ||
       typeof env.issuedAt !== 'number'
     ) return null
@@ -65,7 +69,7 @@ function verifyEnvelope(signed: string, secret: string): OAuthStateEnvelope | nu
 /**
  * Begin an OAuth Authorization Code + PKCE flow.
  *
- * Generates a state envelope (nonce, provider, PKCE verifier, redirectUri, issuedAt)
+ * Generates a state envelope (nonce, provider, redirectUri, issuedAt)
  * HMAC-signed with the AuthCore secret so the callback can verify integrity without
  * a DB round-trip. Returns the provider's authorization URL.
  */
@@ -79,14 +83,13 @@ export async function startOAuth(params: {
   const env: OAuthStateEnvelope = {
     nonce: generateOpaqueToken(),
     provider: provider.id,
-    codeVerifier: generatePkceVerifier(),
     redirectUri,
     issuedAt: Date.now(),
   }
   const state = signEnvelope(env, secret)
   const authorizationUrl = provider.authorize({
     state,
-    codeChallenge: pkceChallenge(env.codeVerifier),
+    codeChallenge: pkceChallenge(derivePkceVerifier(env.nonce, secret)),
     redirectUri,
   })
   return { authorizationUrl, state }
@@ -124,10 +127,9 @@ export async function completeOAuth(params: {
   // 2. Exchange code for tokens
   let tokens
   try {
-    tokens = await provider.exchangeCode({ code, codeVerifier: env.codeVerifier, redirectUri })
+    tokens = await provider.exchangeCode({ code, codeVerifier: derivePkceVerifier(env.nonce, secret), redirectUri })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Provider exchange failed'
-    throw oauthError(message, 'OAUTH_EXCHANGE_FAILED', 502)
+    throw oauthError('OAuth token exchange failed', 'OAUTH_EXCHANGE_FAILED', 502, err)
   }
 
   // 3. Fetch user info
@@ -135,8 +137,7 @@ export async function completeOAuth(params: {
   try {
     profile = await provider.getUserInfo(tokens.accessToken, tokens.idToken)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Provider userinfo failed'
-    throw oauthError(message, 'OAUTH_USERINFO_FAILED', 502)
+    throw oauthError('Could not read the user profile from the OAuth provider', 'OAUTH_USERINFO_FAILED', 502, err)
   }
 
   // 4. Existing OAuth account? Update tokens and return user.
@@ -155,7 +156,7 @@ export async function completeOAuth(params: {
   }
 
   // 5. No OAuth account. Try to link by email.
-  const localUser = await db.findUserByEmail(profile.email)
+  const localUser = await findUserByEmail(db, profile.email)
   if (localUser) {
     if (!profile.emailVerified) {
       throw oauthError(
@@ -164,20 +165,24 @@ export async function completeOAuth(params: {
         409,
       )
     }
+    const user =
+      localUser.emailVerified || localUser.twoFactorEnabled
+        ? localUser
+        : await claimUnverifiedAccount(db, localUser)
     const oauthAccount = await db.createOAuthAccount({
-      userId: localUser.id,
+      userId: user.id,
       provider: provider.id,
       providerAccountId: profile.id,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken ?? null,
       expiresAt: tokens.expiresIn ? new Date(Date.now() + tokens.expiresIn * 1000) : null,
     })
-    return { user: localUser, oauthAccount, isNewUser: false }
+    return { user, oauthAccount, isNewUser: false }
   }
 
   // 6. Brand new user — create with sentinel passwordHash.
   const newUser = await db.createUser({
-    email: profile.email,
+    email: normalizeEmail(profile.email),
     passwordHash: OAUTH_NO_PASSWORD_SENTINEL,
     role: defaultRole,
   })
@@ -197,8 +202,8 @@ export async function completeOAuth(params: {
 }
 
 /** Local helper — kept decoupled from auth.ts's AuthError so feature stays portable. */
-function oauthError(message: string, code: string, statusCode: number): Error {
-  const err = new Error(message) as Error & { code: string; statusCode: number; isOAuthError: true }
+function oauthError(message: string, code: string, statusCode: number, cause?: unknown): Error {
+  const err = new Error(message, { cause }) as Error & { code: string; statusCode: number; isOAuthError: true }
   err.name = 'OAuthError'
   err.code = code
   err.statusCode = statusCode

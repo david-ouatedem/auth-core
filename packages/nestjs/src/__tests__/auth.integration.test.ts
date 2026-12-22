@@ -361,6 +361,7 @@ describeIf('@authcore/nestjs — extended flows', () => {
           session: { strategy: 'jwt', secret: AUTH_SECRET, expiresIn: '1h' },
           email: { provider: captureProvider.provider, from: 'auth@test.com' },
           features: ['passwordReset', 'invitation'],
+          rbac: { canInvite: () => true },
           baseUrl: 'https://app.example.com',
         }),
       ],
@@ -388,11 +389,11 @@ describeIf('@authcore/nestjs — extended flows', () => {
     const forgotRes = await request(extApp.getHttpServer())
       .post('/auth/forgot-password')
       .send({ email: 'reset@example.com' })
-    expect(forgotRes.status).toBe(201)
+    expect(forgotRes.status).toBe(200)
     expect(captureProvider.sent).toHaveLength(1)
 
     const email = captureProvider.sent[0]!
-    expect(email.html).toContain('https://app.example.com/auth/reset-password?token=')
+    expect(email.html).toContain('https://app.example.com/reset-password?token=')
     expect(email.html).not.toContain(AUTH_SECRET)
     expect(email.text).not.toContain(AUTH_SECRET)
 
@@ -402,7 +403,7 @@ describeIf('@authcore/nestjs — extended flows', () => {
       token: rawToken,
       password: 'newpassword456',
     })
-    expect(resetRes.status).toBe(201)
+    expect(resetRes.status).toBe(200)
 
     const loginRes = await request(extApp.getHttpServer()).post('/auth/login').send({
       email: 'reset@example.com',
@@ -422,8 +423,8 @@ describeIf('@authcore/nestjs — extended flows', () => {
       .post('/auth/invite')
       .set('Authorization', `Bearer ${inviterToken}`)
       .send({ email: 'invited@example.com', role: 'editor' })
-    expect(inviteRes.status).toBe(201)
-    expect(captureProvider.sent[0]!.html).toContain('https://app.example.com/auth/accept-invitation?token=')
+    expect(inviteRes.status).toBe(200)
+    expect(captureProvider.sent[0]!.html).toContain('https://app.example.com/accept-invitation?token=')
 
     const rawToken = captureProvider.sent[0]!.html.match(/token=([a-f0-9]+)/)![1]!
 
@@ -431,7 +432,7 @@ describeIf('@authcore/nestjs — extended flows', () => {
       token: rawToken,
       password: 'invitedpass123',
     })
-    expect(acceptRes.status).toBe(201)
+    expect(acceptRes.status).toBe(200)
     expect(acceptRes.body.user.email).toBe('invited@example.com')
     expect(acceptRes.body.user.role).toBe('editor')
     expect(acceptRes.body.token).toBeTruthy()
@@ -777,6 +778,7 @@ describeIf('@authcore/nestjs OAuth (0.11)', () => {
 
     const cbRes = await request(oauthApp.getHttpServer())
       .get(`/auth/oauth/google/callback?code=remote-code&state=${encodeURIComponent(state)}`)
+      .set('Cookie', startRes.headers['set-cookie']!)
 
     expect(cbRes.status).toBe(200)
     expect(cbRes.body.user.email).toBe('nest-oauth@example.com')
@@ -822,7 +824,7 @@ describe('AuthModule.registerAsync()', () => {
     expect(moduleRef.get(AUTH_COOKIE_NAME, { strict: false })).toBe('custom_session')
     expect(moduleRef.get(AUTH_USE_COOKIES, { strict: false })).toBe(true)
     expect(moduleRef.get(AUTH_CSRF_ENABLED, { strict: false })).toBe(true)
-    expect(moduleRef.get(AUTH_MODULE_OPTIONS, { strict: false })).toEqual({ baseUrl: 'https://api.example.com' })
+    expect(moduleRef.get(AUTH_MODULE_OPTIONS, { strict: false })).toMatchObject({ baseUrl: 'https://api.example.com' })
 
     const asyncApp = moduleRef.createNestApplication()
     await asyncApp.init()
@@ -902,5 +904,69 @@ describeIf('AuthModule.registerAsync() with an injected PrismaService', () => {
       await asyncApp.close()
       await service.$disconnect()
     }
+  })
+})
+
+// ---- 1.0: wiring of the shared HTTP handler ----
+
+describeIf('@authcore/nestjs 1.0', () => {
+  let app: INestApplication
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.register({
+          db: prismaAdapter(prisma),
+          session: { strategy: 'jwt', secret: AUTH_SECRET },
+          oauth: { google: makeFakeNestProvider({ email: 'nest-1@example.com' }) },
+          baseUrl: 'http://localhost',
+          useCookies: true,
+          oauthSuccessRedirect: '/dashboard',
+        }),
+        TestAppModule,
+      ],
+    }).compile()
+    app = moduleRef.createNestApplication()
+    app.setGlobalPrefix('api')
+    app.useGlobalGuards(app.get(AuthGuard))
+    await app.init()
+  })
+
+  afterAll(async () => {
+    await app.close()
+  })
+
+  beforeEach(async () => {
+    await prisma.token.deleteMany()
+    await prisma.oAuthAccount.deleteMany()
+    await prisma.user.deleteMany()
+  })
+
+  it('lets people sign up when AuthGuard is global, without cookie-parser', async () => {
+    const agent = request.agent(app.getHttpServer())
+    await agent.get('/api/auth/me').expect(401)
+    await agent.post('/api/auth/register').send({ email: 'g@example.com', password: 'password123' }).expect(201)
+    await agent.get('/api/auth/me').expect(200)
+    await agent.get('/api/dashboard').expect(200)
+  })
+
+  it('honours oauthSuccessRedirect and includes the global prefix in the redirect URI', async () => {
+    const agent = request.agent(app.getHttpServer())
+    const start = await agent.get('/api/auth/oauth/google')
+    const url = new URL(start.headers['location']!)
+    expect(url.searchParams.get('redirect')).toBe('http://localhost/api/auth/oauth/google/callback')
+    const done = await agent
+      .get('/api/auth/oauth/google/callback')
+      .query({ code: 'c', state: url.searchParams.get('state')! })
+    expect(done.status).toBe(302)
+    expect(done.headers['location']).toBe('/dashboard')
+  })
+
+  it('accepts the form Apple posts to the OAuth callback', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/auth/oauth/google/callback')
+      .type('form')
+      .send({ code: 'c', state: 's' })
+    expect(res.status).toBe(303)
   })
 })

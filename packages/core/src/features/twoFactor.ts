@@ -27,6 +27,10 @@ export async function setupTwoFactor(params: {
 }): Promise<{ secret: string; otpauthUrl: string; recoveryCodes: string[] }> {
   const { userId, email, issuer, db } = params
 
+  // Replacing an active secret would let a stolen session take over the second factor.
+  const user = await db.findUserById(userId)
+  if (user?.twoFactorEnabled) throw new Error('TWO_FACTOR_ALREADY_ENABLED')
+
   const secret = generateTotpSecret()
   const recoveryCodes = generateRecoveryCodes(10)
 
@@ -146,7 +150,7 @@ export async function useRecoveryCode(params: {
     await db.deleteToken(tokenRecord.id)
     throw new Error('INVALID_RECOVERY_CODE')
   }
-  // Single-use: delete first so a concurrent replay fails.
-  await db.deleteToken(tokenRecord.id)
+  // Single-use: only the request that removed the row may proceed.
+  if ((await db.deleteToken(tokenRecord.id)) === false) throw new Error('INVALID_RECOVERY_CODE')
   return user
 }

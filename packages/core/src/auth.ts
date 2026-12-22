@@ -1,12 +1,24 @@
-import type { AuthCoreConfig, PublicUser } from '@authcore/types'
-import { hashPassword, verifyPassword } from './utils/password.js'
-import { signJwt, verifyJwt, signTwoFactorChallenge, verifyTwoFactorChallenge } from './utils/token.js'
+import type { AuthCoreConfig, FailedLoginReason, OAuthProvider, PublicUser, User } from '@authcore/types'
+import type { output, ZodTypeAny } from 'zod'
+import { AuthError, InvalidTokenError } from './errors.js'
+import { DEFAULT_REFRESH_EXPIRY, parseDurationMs } from './utils/duration.js'
+import { findUserByEmail, normalizeEmail } from './utils/email.js'
+import { hashPassword, hasUsablePassword, verifyDecoyPassword, verifyPassword } from './utils/password.js'
+import {
+  passwordFingerprint,
+  safeCompareTokens,
+  signJwt,
+  signTwoFactorChallenge,
+  verifyJwt,
+  verifyTwoFactorChallenge,
+} from './utils/token.js'
 import {
   registerSchema,
   loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   verifyEmailSchema,
+  resendVerificationSchema,
 } from './utils/validation.js'
 import {
   createEmailVerification,
@@ -18,6 +30,7 @@ import {
 } from './features/passwordReset.js'
 import {
   createInvitation,
+  UserExistsError,
   acceptInvitation as acceptInvitationFeature,
 } from './features/invitation.js'
 import {
@@ -42,29 +55,9 @@ import {
   consumeMagicLinkSchema,
 } from './utils/validation.js'
 
-/** Parse an `expiresIn` value (e.g. '30d', '15m', '2h', '90s') into milliseconds. */
-function parseDurationMs(value: string | undefined, fallbackMs: number): number {
-  if (!value) return fallbackMs
-  const match = value.match(/^(\d+)\s*([smhd])$/)
-  if (!match) return fallbackMs
-  const n = Number(match[1])
-  const unit = match[2]
-  const mult = unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000
-  return n * mult
-}
+const MIN_SECRET_LENGTH = 32
 
-const DEFAULT_REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30d
-
-export class AuthError extends Error {
-  constructor(
-    message: string,
-    public readonly code: string,
-    public readonly statusCode: number,
-  ) {
-    super(message)
-    this.name = 'AuthError'
-  }
-}
+export { AuthError } from './errors.js'
 
 /** Successful authentication — full session minted. */
 export interface SessionResult {
@@ -89,10 +82,11 @@ export type LoginResult = SessionResult | TwoFactorChallengeResult
  */
 export interface AuthCore {
   /**
-   * Register a new user.
+   * Register a new user. With the `emailVerification` feature and a `verificationUrl`, also
+   * sends the verification email. Framework adapters always pass one.
    * @throws AuthError on validation failure (400) or duplicate email (409)
    */
-  register(input: unknown): Promise<SessionResult>
+  register(input: unknown, params?: { verificationUrl?: string }): Promise<SessionResult>
 
   /**
    * Authenticate a user with email/password.
@@ -124,6 +118,12 @@ export interface AuthCore {
   }): Promise<void>
 
   /**
+   * Send a new verification email. Always resolves, whether or not the account exists or
+   * is already verified, to prevent email enumeration.
+   */
+  resendVerification(input: unknown, params: { verificationUrl: string }): Promise<void>
+
+  /**
    * Complete email verification using the raw token.
    * @throws AuthError if token is invalid or expired (400)
    */
@@ -138,17 +138,23 @@ export interface AuthCore {
   forgotPassword(input: unknown, params?: { resetUrl: string }): Promise<void>
 
   /**
-   * Complete password reset using the raw token.
+   * Complete password reset using the raw token. Signs the user out everywhere.
    * @throws AuthError if token is invalid or expired (400)
    */
   resetPassword(input: unknown): Promise<void>
 
   /**
    * Invite a new user by email with an optional role.
-   * Creates the user record and sends an invitation email.
-   * @throws AuthError if user already exists (409) or feature not enabled
+   * Creates the user record and sends an invitation email. Inviting a pending user again
+   * replaces the previous invitation.
+   *
+   * Pass `inviter` whenever the request comes from a user: `rbac.canInvite` is only enforced
+   * then. Without it the call is treated as trusted server code and any role is allowed.
+   *
+   * @throws AuthError if user already exists (409), the inviter may not grant this role (403)
+   *   or the feature is not enabled
    */
-  invite(input: unknown, params: { inviteUrl: string }): Promise<void>
+  invite(input: unknown, params: { inviteUrl: string; inviter?: PublicUser }): Promise<void>
 
   /**
    * Accept an invitation by setting a password.
@@ -188,11 +194,11 @@ export interface AuthCore {
   sendMagicLink(input: unknown, params: { magicLinkUrl: string }): Promise<void>
 
   /**
-   * Consume a magic-link token. Returns a full session: user + JWT + refresh.
+   * Consume a magic-link token. Returns a full session, or a 2FA challenge like {@link login}.
    * Tokens are single-use; a second call with the same raw token throws.
    * @throws AuthError(400, 'INVALID_TOKEN') if the token is unknown or expired.
    */
-  consumeMagicLink(input: unknown): Promise<{ user: PublicUser; token: string; refreshToken: string }>
+  consumeMagicLink(input: unknown): Promise<LoginResult>
 
   /**
    * Begin an OAuth flow with the provider registered under the given id (e.g. 'google').
@@ -206,25 +212,30 @@ export interface AuthCore {
 
   /**
    * Complete an OAuth callback. Validates state, exchanges code for tokens, links or creates
-   * the user according to the auto-link policy (email-verified only).
+   * the user according to the auto-link policy (email-verified only). Returns a 2FA challenge
+   * like {@link login} when the user has it enabled.
+   *
+   * Callers must check that `state` was issued to the same browser (framework adapters use a
+   * short-lived cookie), otherwise a victim can be signed in to an attacker's account.
    * @throws AuthError on invalid state (401), EMAIL_NOT_VERIFIED_BY_PROVIDER (409), or
    *   upstream provider failure (502).
    */
   oauthCallback(
     providerId: string,
     params: { code: string; state: string; redirectUri: string },
-  ): Promise<SessionResult & { isNewUser: boolean }>
+  ): Promise<(SessionResult & { isNewUser: boolean }) | TwoFactorChallengeResult>
 
   /**
    * Begin 2FA enrollment. Returns the new TOTP secret, an `otpauth://` URL
    * suitable for QR rendering, and 10 single-use recovery codes the user
-   * MUST store. Calls this method overwrite any prior unconfirmed setup.
+   * MUST store. Calling it again overwrites a setup that was not confirmed.
    *
    * The secret is persisted on the user with `twoFactorEnabled` still
    * `false` — call {@link enableTwoFactor} with the first generated code to
    * flip the flag.
    *
    * @throws AuthError(404, 'USER_NOT_FOUND') if the user does not exist.
+   * @throws AuthError(409, 'TWO_FACTOR_ALREADY_ENABLED') if 2FA is on; disable it first.
    */
   setupTwoFactor(userId: string): Promise<{
     secret: string
@@ -310,96 +321,154 @@ function toPublicUser(user: {
  */
 export function createAuth(config: AuthCoreConfig): AuthCore {
   const { db, session, email, features = [], password: pwConfig = {}, callbacks = {}, rbac = {} } = config
+  if (typeof session.secret !== 'string' || session.secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `session.secret must be at least ${MIN_SECRET_LENGTH} characters. Generate one with: openssl rand -hex 32`,
+    )
+  }
+
   const saltRounds = pwConfig.saltRounds ?? 12
   const minPasswordLength = pwConfig.minLength ?? 8
   const expiresIn = session.expiresIn ?? '7d'
+  parseDurationMs('session.expiresIn', expiresIn)
+  const refreshTtlMs = parseDurationMs('session.refreshExpiresIn', session.refreshExpiresIn ?? DEFAULT_REFRESH_EXPIRY)
   const defaultRole = rbac.defaultRole ?? 'user'
-  const refreshTtlMs = parseDurationMs(session.refreshExpiresIn, DEFAULT_REFRESH_TTL_MS)
 
   const hasEmailVerification = features.includes('emailVerification')
   const hasPasswordReset = features.includes('passwordReset')
   const hasInvitation = features.includes('invitation')
   const hasMagicLink = features.includes('magicLink')
 
-  return {
-    async register(input) {
-      const schema = registerSchema(minPasswordLength)
-      const parsed = schema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
+  function signAccessToken(user: User): string {
+    return signJwt(
+      {
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        pwv: passwordFingerprint(user.passwordHash, session.secret),
+      },
+      session.secret,
+      expiresIn,
+    )
+  }
+
+  async function createSession(user: User): Promise<SessionResult> {
+    const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
+    return { user: toPublicUser(user), token: signAccessToken(user), refreshToken }
+  }
+
+  async function failLogin(userEmail: string, reason: FailedLoginReason, error: AuthError): Promise<never> {
+    await callbacks.onFailedLogin?.(userEmail, reason)
+    throw error
+  }
+
+  async function sendVerification(user: User, verificationUrl: string): Promise<void> {
+    if (!email) throw new AuthError('Email provider is not configured', 'EMAIL_NOT_CONFIGURED', 500)
+    await createEmailVerification({
+      userId: user.id,
+      email: user.email,
+      db,
+      emailProvider: email.provider,
+      from: email.from,
+      verificationUrl,
+      ...(email.templates?.verifyEmail ? { template: email.templates.verifyEmail } : {}),
+    })
+  }
+
+  /** Resolve the user behind a 2FA challenge token before checking their second factor. */
+  async function completeTwoFactor(
+    challengeToken: string,
+    code: string,
+    verify: (userId: string, code: string) => Promise<User>,
+    invalidCode: { reason: string; message: string },
+  ): Promise<SessionResult> {
+    const payload = verifyTwoFactorChallenge(challengeToken, session.secret)
+    if (!payload) throw new AuthError('Invalid or expired 2FA challenge', 'INVALID_TOKEN', 401)
+    requireString(code, 'code')
+
+    let user: User
+    try {
+      user = await verify(payload.sub, code)
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : ''
+      if (reason === invalidCode.reason) {
+        const target = await db.findUserById(payload.sub)
+        return failLogin(
+          target?.email ?? '',
+          'INVALID_TWO_FACTOR_CODE',
+          new AuthError(invalidCode.message, reason, 401),
         )
       }
-
-      const { email: userEmail, password } = parsed.data
-
-      const existing = await db.findUserByEmail(userEmail)
-      if (existing) {
-        throw new AuthError('An account with this email already exists', 'EMAIL_EXISTS', 409)
+      if (reason === 'TWO_FACTOR_NOT_ENABLED') {
+        throw new AuthError('2FA is not enabled for this user', reason, 400)
       }
+      if (reason === 'USER_NOT_FOUND') throw new AuthError('User not found', reason, 404)
+      throw err
+    }
+    const result = await createSession(user)
+    await callbacks.onSignIn?.(result.user)
+    return result
+  }
+
+  return {
+    async register(input, params) {
+      const { email: userEmail, password } = parse(registerSchema(minPasswordLength), input)
+      const emailExists = () =>
+        new AuthError('An account with this email already exists', 'EMAIL_EXISTS', 409)
+
+      if (await findUserByEmail(db, userEmail)) throw emailExists()
 
       const passwordHash = await hashPassword(password, saltRounds)
-      const user = await db.createUser({ email: userEmail, passwordHash, role: defaultRole })
-      const publicUser = toPublicUser(user)
+      let user: User
+      try {
+        user = await db.createUser({ email: normalizeEmail(userEmail), passwordHash, role: defaultRole })
+      } catch (err) {
+        // A concurrent request may have taken the email between the check and the insert.
+        if (await findUserByEmail(db, userEmail)) throw emailExists()
+        throw err
+      }
 
-      const token = signJwt({ sub: user.id, email: user.email, role: user.role }, session.secret, expiresIn)
-      const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
+      const result = await createSession(user)
+      if (hasEmailVerification && email && params?.verificationUrl) {
+        try {
+          await sendVerification(user, params.verificationUrl)
+        } catch (err) {
+          // The account exists at this point; the user can ask for another email.
+          console.error('[AuthCore] Could not send the verification email', err)
+        }
+      }
+      await callbacks.onSignUp?.(result.user)
 
-      await callbacks.onSignUp?.(publicUser)
-
-      return { user: publicUser, token, refreshToken }
+      return result
     },
 
     async login(input) {
-      const parsed = loginSchema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
+      const { email: userEmail, password } = parse(loginSchema, input)
+
+      const user = await findUserByEmail(db, userEmail)
+      const valid =
+        user && hasUsablePassword(user.passwordHash)
+          ? await verifyPassword(password, user.passwordHash)
+          : await verifyDecoyPassword(password, saltRounds)
+      if (!user || !valid) {
+        return failLogin(
+          userEmail,
+          'INVALID_CREDENTIALS',
+          new AuthError('Invalid email or password', 'INVALID_CREDENTIALS', 401),
         )
-      }
-
-      const { email: userEmail, password } = parsed.data
-
-      const user = await db.findUserByEmail(userEmail)
-      if (!user) {
-        await callbacks.onFailedLogin?.(userEmail, 'INVALID_CREDENTIALS')
-        throw new AuthError('Invalid email or password', 'INVALID_CREDENTIALS', 401)
-      }
-
-      const valid = await verifyPassword(password, user.passwordHash)
-      if (!valid) {
-        await callbacks.onFailedLogin?.(userEmail, 'INVALID_CREDENTIALS')
-        throw new AuthError('Invalid email or password', 'INVALID_CREDENTIALS', 401)
       }
 
       if (hasEmailVerification && !user.emailVerified) {
-        await callbacks.onFailedLogin?.(userEmail, 'EMAIL_NOT_VERIFIED')
-        throw new AuthError(
-          'Please verify your email address before signing in',
-          'EMAIL_NOT_VERIFIED',
-          403,
-        )
+        return failLogin(userEmail, 'EMAIL_NOT_VERIFIED', emailNotVerified())
       }
 
-      // 2FA gate: if enabled for this user, short-circuit before minting a session.
-      // The caller receives a challenge token that they pass back to
-      // verifyTwoFactor / useRecoveryCode along with the user's code.
       if (user.twoFactorEnabled) {
-        const challengeToken = signTwoFactorChallenge(user.id, session.secret)
-        return { requires2FA: true, challengeToken }
+        return { requires2FA: true, challengeToken: signTwoFactorChallenge(user.id, session.secret) }
       }
 
-      const publicUser = toPublicUser(user)
-      const token = signJwt({ sub: user.id, email: user.email, role: user.role }, session.secret, expiresIn)
-      const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
-
-      await callbacks.onSignIn?.(publicUser)
-
-      return { user: publicUser, token, refreshToken }
+      const result = await createSession(user)
+      await callbacks.onSignIn?.(result.user)
+      return result
     },
 
     async verifyToken(token) {
@@ -408,17 +477,20 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
 
       const user = await db.findUserById(payload.sub)
       if (!user) return null
+      // Tokens issued before 1.0 have no fingerprint and stay valid until they expire.
+      if (
+        payload.pwv !== undefined &&
+        !safeCompareTokens(payload.pwv, passwordFingerprint(user.passwordHash, session.secret))
+      ) {
+        return null
+      }
 
       return toPublicUser(user)
     },
 
     async sendEmailVerification({ userId, email: userEmail, verificationUrl }) {
       if (!hasEmailVerification) {
-        throw new AuthError(
-          'emailVerification feature is not enabled',
-          'FEATURE_DISABLED',
-          500,
-        )
+        throw new AuthError('emailVerification feature is not enabled', 'FEATURE_DISABLED', 500)
       }
       if (!email) {
         throw new AuthError('Email provider is not configured', 'EMAIL_NOT_CONFIGURED', 500)
@@ -434,36 +506,29 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
       })
     },
 
-    async verifyEmail(input) {
-      const parsed = verifyEmailSchema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
-        )
-      }
+    async resendVerification(input, { verificationUrl }) {
+      const parsed = resendVerificationSchema.safeParse(input)
+      if (!hasEmailVerification || !parsed.success) return
+
       try {
-        await verifyEmailFeature({ rawToken: parsed.data.token, db })
+        const user = await findUserByEmail(db, parsed.data.email)
+        if (user && !user.emailVerified) await sendVerification(user, verificationUrl)
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Invalid token'
-        throw new AuthError(message, 'INVALID_TOKEN', 400)
+        console.error('[AuthCore] Could not send the verification email', err)
       }
     },
 
+    async verifyEmail(input) {
+      const { token } = parse(verifyEmailSchema, input)
+      const user = await withTokenErrors(400, () => verifyEmailFeature({ rawToken: token, db }))
+      await callbacks.onEmailVerified?.(toPublicUser(user))
+    },
+
     async forgotPassword(input, params) {
-      if (!hasPasswordReset) {
-        // Silently ignore — don't reveal feature status
-        return
-      }
-
+      // Every early return below looks the same to the caller, to prevent email enumeration.
+      if (!hasPasswordReset) return
       const parsed = forgotPasswordSchema.safeParse(input)
-      if (!parsed.success) {
-        // Still return successfully to prevent enumeration
-        return
-      }
-
-      if (!email) return
+      if (!parsed.success || !email) return
 
       if (!params?.resetUrl) {
         throw new AuthError(
@@ -473,7 +538,6 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
         )
       }
 
-      // Intentionally swallow errors — always return 200
       try {
         await createPasswordReset({
           email: parsed.data.email,
@@ -483,42 +547,20 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
           resetUrl: params.resetUrl,
           ...(email.templates?.resetPassword ? { template: email.templates.resetPassword } : {}),
         })
-      } catch {
-        // Swallow — no email enumeration
+      } catch (err) {
+        console.error('[AuthCore] Could not send the password reset email', err)
       }
     },
 
     async resetPassword(input) {
-      const schema = resetPasswordSchema(minPasswordLength)
-      const parsed = schema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
-        )
-      }
-      try {
-        await resetPasswordFeature({
-          rawToken: parsed.data.token,
-          newPassword: parsed.data.password,
-          db,
-          saltRounds,
-        })
-        const tokenRecord = await db.findToken(parsed.data.token, 'PASSWORD_RESET')
-        if (tokenRecord) {
-          const user = await db.findUserById(tokenRecord.userId)
-          if (user) {
-            await callbacks.onPasswordReset?.(toPublicUser(user))
-          }
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Invalid token'
-        throw new AuthError(message, 'INVALID_TOKEN', 400)
-      }
+      const { token, password } = parse(resetPasswordSchema(minPasswordLength), input)
+      const user = await withTokenErrors(400, () =>
+        resetPasswordFeature({ rawToken: token, newPassword: password, db, saltRounds }),
+      )
+      await callbacks.onPasswordReset?.(toPublicUser(user))
     },
 
-    async invite(input, { inviteUrl }) {
+    async invite(input, { inviteUrl, inviter }) {
       if (!hasInvitation) {
         throw new AuthError('invitation feature is not enabled', 'FEATURE_DISABLED', 500)
       }
@@ -526,97 +568,78 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
         throw new AuthError('Email provider is not configured', 'EMAIL_NOT_CONFIGURED', 500)
       }
 
-      const parsed = inviteSchema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
-        )
+      const { email: invitedEmail, role = defaultRole } = parse(inviteSchema, input)
+
+      if (inviter) {
+        const allowed = rbac.canInvite
+          ? await rbac.canInvite(inviter, { email: invitedEmail, role })
+          : role === defaultRole || role === inviter.role
+        if (!allowed) {
+          throw new AuthError('You are not allowed to send this invitation', 'INVITE_NOT_ALLOWED', 403)
+        }
       }
 
       try {
-        await createInvitation({
-          email: parsed.data.email,
-          role: parsed.data.role ?? defaultRole,
+        const { user } = await createInvitation({
+          email: invitedEmail,
+          role,
           db,
           emailProvider: email.provider,
           from: email.from,
           inviteUrl,
           ...(email.templates?.invitation ? { template: email.templates.invitation } : {}),
         })
+        await callbacks.onInvite?.(toPublicUser(user), inviter ?? null)
       } catch (err) {
-        if (err instanceof Error && err.message.includes('already exists')) {
-          throw new AuthError('A user with this email already exists', 'EMAIL_EXISTS', 409)
-        }
+        if (err instanceof UserExistsError) throw new AuthError(err.message, 'EMAIL_EXISTS', 409)
         throw err
       }
     },
 
     async acceptInvitation(input) {
-      const schema = acceptInvitationSchema(minPasswordLength)
-      const parsed = schema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError(
-          parsed.error.errors[0]?.message ?? 'Validation failed',
-          'VALIDATION_ERROR',
-          400,
-        )
-      }
+      const { token, password } = parse(acceptInvitationSchema(minPasswordLength), input)
+      const { userId } = await withTokenErrors(400, () =>
+        acceptInvitationFeature({ rawToken: token, newPassword: password, db, saltRounds }),
+      )
 
-      try {
-        const { userId } = await acceptInvitationFeature({
-          rawToken: parsed.data.token,
-          newPassword: parsed.data.password,
-          db,
-          saltRounds,
-        })
+      const user = await db.findUserById(userId)
+      if (!user) throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
 
-        const user = await db.findUserById(userId)
-        if (!user) {
-          throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
-        }
-
-        const publicUser = toPublicUser(user)
-        const token = signJwt({ sub: user.id, email: user.email, role: user.role }, session.secret, expiresIn)
-        const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
-
-        return { user: publicUser, token, refreshToken }
-      } catch (err) {
-        if (err instanceof AuthError) throw err
-        const message = err instanceof Error ? err.message : 'Invalid token'
-        throw new AuthError(message, 'INVALID_TOKEN', 400)
-      }
+      const result = await createSession(user)
+      await callbacks.onSignUp?.(result.user)
+      return result
     },
 
     async refresh(rawRefreshToken) {
-      if (!rawRefreshToken) {
+      if (!rawRefreshToken || typeof rawRefreshToken !== 'string') {
         throw new AuthError('Refresh token is required', 'INVALID_TOKEN', 401)
       }
-      let rotated: { userId: string; newRawToken: string }
-      try {
-        rotated = await rotateRefreshToken({ rawToken: rawRefreshToken, db, ttlMs: refreshTtlMs })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Invalid refresh token'
-        throw new AuthError(message, 'INVALID_TOKEN', 401)
-      }
+      const rotated = await withTokenErrors(401, () =>
+        rotateRefreshToken({ rawToken: rawRefreshToken, db, ttlMs: refreshTtlMs }),
+      )
       const user = await db.findUserById(rotated.userId)
-      if (!user) {
-        throw new AuthError('User no longer exists', 'INVALID_TOKEN', 401)
+      if (!user) throw new AuthError('User no longer exists', 'INVALID_TOKEN', 401)
+
+      // Sign-up grants a first session, but it cannot be extended without verifying the email.
+      if (hasEmailVerification && !user.emailVerified) {
+        await revokeRefreshToken({ rawToken: rotated.newRawToken, db })
+        throw emailNotVerified()
       }
+
       const publicUser = toPublicUser(user)
-      const token = signJwt({ sub: user.id, email: user.email, role: user.role }, session.secret, expiresIn)
       await callbacks.onTokenRefresh?.(publicUser)
-      return { user: publicUser, token, refreshToken: rotated.newRawToken }
+      return { user: publicUser, token: signAccessToken(user), refreshToken: rotated.newRawToken }
     },
 
     async revoke(rawRefreshToken) {
-      if (!rawRefreshToken) return
-      await revokeRefreshToken({ rawToken: rawRefreshToken, db })
+      if (!rawRefreshToken || typeof rawRefreshToken !== 'string') return
+      const revoked = await revokeRefreshToken({ rawToken: rawRefreshToken, db })
+      if (revoked) await callbacks.onSignOut?.(revoked.userId)
     },
 
     async revokeAll(userId) {
       await revokeAllRefreshTokensForUser({ userId, db })
+      await callbacks.onSignOut?.(userId)
     },
 
     async sendMagicLink(input, { magicLinkUrl }) {
@@ -634,13 +657,10 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
         )
       }
 
+      // Every outcome below looks the same to the caller, to prevent email enumeration.
       const parsed = sendMagicLinkSchema.safeParse(input)
-      if (!parsed.success) {
-        // Always return successfully to prevent enumeration
-        return
-      }
+      if (!parsed.success) return
 
-      // Intentionally swallow downstream errors — always 200
       try {
         await sendMagicLinkFeature({
           email: parsed.data.email,
@@ -651,8 +671,8 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
           defaultRole,
           ...(email.templates?.magicLink ? { template: email.templates.magicLink } : {}),
         })
-      } catch {
-        // Swallow — no email enumeration
+      } catch (err) {
+        console.error('[AuthCore] Could not send the magic link', err)
       }
     },
 
@@ -661,54 +681,29 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
         throw new AuthError('magicLink feature is not enabled', 'FEATURE_DISABLED', 500)
       }
       const parsed = consumeMagicLinkSchema.safeParse(input)
-      if (!parsed.success) {
-        throw new AuthError('Token is required', 'INVALID_TOKEN', 400)
-      }
+      if (!parsed.success) throw new AuthError('Token is required', 'INVALID_TOKEN', 400)
 
-      let consumed: Awaited<ReturnType<typeof consumeMagicLinkFeature>>
-      try {
-        consumed = await consumeMagicLinkFeature({ rawToken: parsed.data.token, db })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Invalid token'
-        throw new AuthError(message, 'INVALID_TOKEN', 400)
-      }
-
-      const publicUser = toPublicUser(consumed.user)
-      const token = signJwt(
-        { sub: consumed.user.id, email: consumed.user.email, role: consumed.user.role },
-        session.secret,
-        expiresIn,
+      const { user } = await withTokenErrors(400, () =>
+        consumeMagicLinkFeature({ rawToken: parsed.data.token, db }),
       )
-      const refreshToken = await issueRefreshToken({ userId: consumed.user.id, db, ttlMs: refreshTtlMs })
+      if (user.twoFactorEnabled) {
+        return { requires2FA: true, challengeToken: signTwoFactorChallenge(user.id, session.secret) }
+      }
 
-      await callbacks.onSignIn?.(publicUser)
-      return { user: publicUser, token, refreshToken }
+      const result = await createSession(user)
+      await callbacks.onSignIn?.(result.user)
+      return result
     },
 
     async oauthStart(providerId, redirectUri) {
-      const provider = config.oauth?.[providerId]
-      if (!provider) {
-        throw new AuthError(
-          `OAuth provider '${providerId}' is not configured`,
-          'OAUTH_PROVIDER_UNKNOWN',
-          400,
-        )
-      }
-      return startOAuth({ provider, redirectUri, secret: session.secret })
+      return startOAuth({ provider: getProvider(config, providerId), redirectUri, secret: session.secret })
     },
 
     async oauthCallback(providerId, { code, state, redirectUri }) {
-      const provider = config.oauth?.[providerId]
-      if (!provider) {
-        throw new AuthError(
-          `OAuth provider '${providerId}' is not configured`,
-          'OAUTH_PROVIDER_UNKNOWN',
-          400,
-        )
-      }
-      let result
+      const provider = getProvider(config, providerId)
+      let completed
       try {
-        result = await completeOAuth({
+        completed = await completeOAuth({
           provider,
           state,
           code,
@@ -721,129 +716,115 @@ export function createAuth(config: AuthCoreConfig): AuthCore {
         // Re-wrap OAuthError-shaped errors as AuthError so callers get a consistent type.
         if (err && typeof err === 'object' && (err as { isOAuthError?: boolean }).isOAuthError) {
           const e = err as Error & { code: string; statusCode: number }
-          throw new AuthError(e.message, e.code, e.statusCode)
+          throw new AuthError(e.message, e.code, e.statusCode, { cause: e.cause })
         }
         throw err
       }
 
-      const { user, isNewUser } = result
-      const publicUser = toPublicUser(user)
-      const token = signJwt(
-        { sub: user.id, email: user.email, role: user.role },
-        session.secret,
-        expiresIn,
-      )
-      const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
-
-      // Fire onSignUp if this was a brand-new user; otherwise fire onSignIn.
-      if (isNewUser) {
-        await callbacks.onSignUp?.(publicUser)
-      } else {
-        await callbacks.onSignIn?.(publicUser)
+      const { user, isNewUser } = completed
+      if (user.twoFactorEnabled) {
+        return { requires2FA: true, challengeToken: signTwoFactorChallenge(user.id, session.secret) }
       }
 
-      return { user: publicUser, token, refreshToken, isNewUser }
+      const result = await createSession(user)
+      await (isNewUser ? callbacks.onSignUp : callbacks.onSignIn)?.(result.user)
+      return { ...result, isNewUser }
     },
 
     async setupTwoFactor(userId) {
       const user = await db.findUserById(userId)
       if (!user) throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
-      const issuer = config.appName ?? 'AuthCore'
-      return setupTwoFactorFeature({ userId, email: user.email, issuer, db })
+      if (user.twoFactorEnabled) {
+        throw new AuthError(
+          '2FA is already enabled. Disable it before setting it up again',
+          'TWO_FACTOR_ALREADY_ENABLED',
+          409,
+        )
+      }
+      return setupTwoFactorFeature({ userId, email: user.email, issuer: config.appName ?? 'AuthCore', db })
     },
 
     async enableTwoFactor(userId, code) {
+      requireString(code, 'code')
       try {
         await enableTwoFactorFeature({ userId, code, db })
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to enable 2FA'
-        if (message === 'USER_NOT_FOUND') {
-          throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
+        const reason = err instanceof Error ? err.message : ''
+        if (reason === 'USER_NOT_FOUND') throw new AuthError('User not found', reason, 404)
+        if (reason === 'TWO_FACTOR_NOT_SET_UP') {
+          throw new AuthError('2FA has not been set up — call setupTwoFactor first', reason, 400)
         }
-        if (message === 'TWO_FACTOR_NOT_SET_UP') {
-          throw new AuthError('2FA has not been set up — call setupTwoFactor first', message, 400)
-        }
-        if (message === 'INVALID_TWO_FACTOR_CODE') {
-          throw new AuthError('Invalid authenticator code', message, 400)
+        if (reason === 'INVALID_TWO_FACTOR_CODE') {
+          throw new AuthError('Invalid authenticator code', reason, 400)
         }
         throw err
       }
     },
 
     async disableTwoFactor(userId, password) {
+      requireString(password, 'password')
       const user = await db.findUserById(userId)
       if (!user) throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
-      const valid = await verifyPassword(password, user.passwordHash)
-      if (!valid) {
+      if (!(await verifyPassword(password, user.passwordHash))) {
         throw new AuthError('Invalid password', 'INVALID_CREDENTIALS', 401)
       }
       await disableTwoFactorFeature({ userId, db })
     },
 
     async verifyTwoFactor(challengeToken, code) {
-      const payload = verifyTwoFactorChallenge(challengeToken, session.secret)
-      if (!payload) {
-        throw new AuthError('Invalid or expired 2FA challenge', 'INVALID_TOKEN', 401)
-      }
-      let user
-      try {
-        user = await verifyTwoFactorFeature({ userId: payload.sub, code, db })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to verify 2FA code'
-        if (message === 'INVALID_TWO_FACTOR_CODE') {
-          throw new AuthError('Invalid authenticator code', message, 401)
-        }
-        if (message === 'TWO_FACTOR_NOT_ENABLED') {
-          throw new AuthError('2FA is not enabled for this user', message, 400)
-        }
-        if (message === 'USER_NOT_FOUND') {
-          throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
-        }
-        throw err
-      }
-      const publicUser = toPublicUser(user)
-      const token = signJwt(
-        { sub: user.id, email: user.email, role: user.role },
-        session.secret,
-        expiresIn,
+      return completeTwoFactor(
+        challengeToken,
+        code,
+        (userId, value) => verifyTwoFactorFeature({ userId, code: value, db }),
+        { reason: 'INVALID_TWO_FACTOR_CODE', message: 'Invalid authenticator code' },
       )
-      const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
-      await callbacks.onSignIn?.(publicUser)
-      return { user: publicUser, token, refreshToken }
     },
 
     async useRecoveryCode(challengeToken, code) {
-      const payload = verifyTwoFactorChallenge(challengeToken, session.secret)
-      if (!payload) {
-        throw new AuthError('Invalid or expired 2FA challenge', 'INVALID_TOKEN', 401)
-      }
-      let user
-      try {
-        user = await useRecoveryCodeFeature({ userId: payload.sub, rawCode: code, db })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to use recovery code'
-        if (message === 'INVALID_RECOVERY_CODE') {
-          throw new AuthError('Invalid recovery code', message, 401)
-        }
-        if (message === 'TWO_FACTOR_NOT_ENABLED') {
-          throw new AuthError('2FA is not enabled for this user', message, 400)
-        }
-        if (message === 'USER_NOT_FOUND') {
-          throw new AuthError('User not found', 'USER_NOT_FOUND', 404)
-        }
-        throw err
-      }
-      const publicUser = toPublicUser(user)
-      const token = signJwt(
-        { sub: user.id, email: user.email, role: user.role },
-        session.secret,
-        expiresIn,
+      return completeTwoFactor(
+        challengeToken,
+        code,
+        (userId, value) => useRecoveryCodeFeature({ userId, rawCode: value, db }),
+        { reason: 'INVALID_RECOVERY_CODE', message: 'Invalid recovery code' },
       )
-      const refreshToken = await issueRefreshToken({ userId: user.id, db, ttlMs: refreshTtlMs })
-      await callbacks.onSignIn?.(publicUser)
-      return { user: publicUser, token, refreshToken }
     },
 
     config,
   }
+}
+
+function parse<T extends ZodTypeAny>(schema: T, input: unknown): output<T> {
+  const parsed = schema.safeParse(input)
+  if (!parsed.success) {
+    throw new AuthError(parsed.error.errors[0]?.message ?? 'Validation failed', 'VALIDATION_ERROR', 400)
+  }
+  return parsed.data
+}
+
+function requireString(value: unknown, name: string): void {
+  if (typeof value !== 'string' || value === '') {
+    throw new AuthError(`${name} is required`, 'VALIDATION_ERROR', 400)
+  }
+}
+
+/** Only token problems are the client's fault. Anything else, e.g. a database outage, must surface as is. */
+async function withTokenErrors<T>(statusCode: number, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    if (err instanceof InvalidTokenError) throw new AuthError(err.message, 'INVALID_TOKEN', statusCode)
+    throw err
+  }
+}
+
+function emailNotVerified(): AuthError {
+  return new AuthError('Please verify your email address before signing in', 'EMAIL_NOT_VERIFIED', 403)
+}
+
+function getProvider(config: AuthCoreConfig, providerId: string): OAuthProvider {
+  const provider = Object.hasOwn(config.oauth ?? {}, providerId) ? config.oauth?.[providerId] : undefined
+  if (!provider) {
+    throw new AuthError(`OAuth provider '${providerId}' is not configured`, 'OAUTH_PROVIDER_UNKNOWN', 400)
+  }
+  return provider
 }

@@ -1,14 +1,25 @@
-import type { DatabaseAdapter, EmailAdapter, EmailTemplate, Token } from '@authcore/types'
+import type { DatabaseAdapter, EmailAdapter, EmailTemplate, User } from '@authcore/types'
+import { consumeToken } from './consumeToken.js'
 import { generateOpaqueToken, hashToken } from '../utils/token.js'
+import { findUserByEmail, normalizeEmail } from '../utils/email.js'
 import { hashPassword } from '../utils/password.js'
 import { defaultInvitationTemplate } from './templates.js'
 
 const INVITATION_TTL_MS = 48 * 60 * 60 * 1000 // 48 hours
 const INVITATION_TTL_HOURS = 48
+const INVITED_NO_PASSWORD_SENTINEL = '!INVITED_NO_PASSWORD'
+
+export class UserExistsError extends Error {
+  constructor() {
+    super('A user with this email already exists')
+    this.name = 'UserExistsError'
+  }
+}
 
 /**
  * Create an invitation for a new user.
  * Creates the user record (with no usable password) and sends an invitation email.
+ * Inviting someone who has not accepted yet replaces the previous invitation.
  *
  * @throws Error if a user with the given email already exists
  */
@@ -20,23 +31,23 @@ export async function createInvitation(params: {
   from: string
   inviteUrl: string
   template?: EmailTemplate<{ email: string; link: string; ttlHours: number; role: string }>
-}): Promise<string> {
+}): Promise<{ rawToken: string; user: User }> {
   const {
     email, role, db, emailProvider, from, inviteUrl,
     template = defaultInvitationTemplate,
   } = params
 
-  const existing = await db.findUserByEmail(email)
-  if (existing) {
-    throw new Error('A user with this email already exists')
-  }
+  const existing = await findUserByEmail(db, email)
+  if (existing && existing.passwordHash !== INVITED_NO_PASSWORD_SENTINEL) throw new UserExistsError()
 
-  // Create user with a placeholder password hash (cannot be used to login)
-  const user = await db.createUser({
-    email,
-    passwordHash: '!INVITED_NO_PASSWORD',
-    role,
-  })
+  const user = existing
+    ? await db.updateUser(existing.id, { role })
+    : await db.createUser({
+        email: normalizeEmail(email),
+        passwordHash: INVITED_NO_PASSWORD_SENTINEL,
+        role,
+      })
+  await db.deleteTokensByUserAndType(user.id, 'INVITATION')
 
   const rawToken = generateOpaqueToken()
   const hashedToken = hashToken(rawToken)
@@ -49,17 +60,17 @@ export async function createInvitation(params: {
   })
 
   const link = `${inviteUrl}?token=${rawToken}`
-  const rendered = template({ email, link, ttlHours: INVITATION_TTL_HOURS, role })
+  const rendered = template({ email: user.email, link, ttlHours: INVITATION_TTL_HOURS, role })
 
   await emailProvider.send({
     from,
-    to: email,
+    to: user.email,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
   })
 
-  return rawToken
+  return { rawToken, user }
 }
 
 /**
@@ -76,20 +87,15 @@ export async function acceptInvitation(params: {
 }): Promise<{ userId: string }> {
   const { rawToken, newPassword, db, saltRounds } = params
 
-  const tokenRecord: Token | null = await db.findToken(rawToken, 'INVITATION')
-
-  if (!tokenRecord) {
-    throw new Error('Invalid or expired invitation token')
-  }
-
-  if (tokenRecord.expiresAt < new Date()) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired invitation token')
-  }
+  const tokenRecord = await consumeToken({
+    rawToken,
+    type: 'INVITATION',
+    db,
+    errorMessage: 'Invalid or expired invitation token',
+  })
 
   const passwordHash = await hashPassword(newPassword, saltRounds)
   await db.updateUser(tokenRecord.userId, { passwordHash, emailVerified: true })
-  await db.deleteToken(tokenRecord.id)
 
   return { userId: tokenRecord.userId }
 }
