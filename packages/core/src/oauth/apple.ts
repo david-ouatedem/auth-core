@@ -21,8 +21,7 @@ export interface AppleProviderConfig {
   /**
    * Defaults to `['name', 'email']`. Apple only returns `email` in the id_token —
    * `name` is delivered exactly once, on the first sign-in, via a posted form
-   * field. AuthCore uses query response_mode and reads identity from the
-   * id_token, so the `name` scope is effectively no-op here.
+   * field that AuthCore does not read, so the `name` scope is effectively no-op here.
    */
   scopes?: string[]
   /**
@@ -56,12 +55,10 @@ const APPLE_AUD = 'https://appleid.apple.com'
  * ```
  *
  * **Apple-specific notes:**
- * - Uses `response_mode=query` so the existing AuthCore callback route (GET)
- *   handles the response. (Apple's default `form_post` mode would require
- *   urlencoded body parsing on the callback; query mode works equivalently
- *   for the data we need.)
+ * - Uses `response_mode=form_post`, which Apple requires as soon as a scope is requested. The
+ *   framework adapters accept the POST and bounce it to the regular GET callback.
  * - Apple delivers the user's name **only on first sign-in** via a posted
- *   `user` form field that AuthCore does not consume in query mode. The
+ *   `user` form field that AuthCore does not consume. The
  *   sign-in still works — AuthCore creates the user with `name` unset; the
  *   user can edit their profile later. The email is always present.
  * - Apple's `email_verified` claim may be the string `"true"` or a boolean.
@@ -82,9 +79,8 @@ export function createAppleProvider(config: AppleProviderConfig): OAuthProvider 
       url.searchParams.set('client_id', config.clientId)
       url.searchParams.set('redirect_uri', redirectUri)
       url.searchParams.set('response_type', 'code')
-      // Apple defaults to form_post; we use query to land on the existing
-      // GET callback route. Apple supports both.
-      url.searchParams.set('response_mode', 'query')
+      // Apple rejects any other response mode when scopes are requested.
+      if (scopes.length > 0) url.searchParams.set('response_mode', 'form_post')
       url.searchParams.set('scope', scopes.join(' '))
       url.searchParams.set('state', state)
       url.searchParams.set('code_challenge', codeChallenge)

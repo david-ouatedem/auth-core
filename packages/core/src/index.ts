@@ -1,5 +1,7 @@
 // Utilities
 export { hashPassword, verifyPassword } from './utils/password.js'
+export { normalizeEmail } from './utils/email.js'
+export { readCookie } from './utils/cookie.js'
 export {
   generateOpaqueToken,
   generateCsrfToken,
@@ -28,6 +30,7 @@ export {
   forgotPasswordSchema,
   resetPasswordSchema,
   verifyEmailSchema,
+  resendVerificationSchema,
   inviteSchema,
   acceptInvitationSchema,
   sendMagicLinkSchema,
@@ -84,6 +87,17 @@ export { createDiscordProvider } from './oauth/discord.js'
 export type { DiscordProviderConfig } from './oauth/discord.js'
 export { createAppleProvider, generateAppleClientSecret } from './oauth/apple.js'
 export type { AppleProviderConfig } from './oauth/apple.js'
+
+// HTTP layer shared by the framework adapters
+export { createHttpHandler, extractAccessToken, isCsrfValid, AUTH_ROUTES, DEFAULT_COOKIE_NAME } from './http.js'
+export type {
+  AuthHttpHandler,
+  AuthHttpOptions,
+  AuthHttpRequest,
+  AuthHttpResponse,
+  AuthRouteName,
+  RequestHeaders,
+} from './http.js'
 
 // Auth factory
 export { createAuth, AuthError } from './auth.js'

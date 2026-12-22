@@ -28,7 +28,7 @@ describe('createFetchAuthClient', () => {
     expect(mockFetch).toHaveBeenCalledWith('http://api.example.com/test', expect.objectContaining({
       method: 'GET',
       headers: {
-        'Content-Type': 'application/json',
+        Accept: 'application/json',
         'Authorization': 'Bearer fake-jwt-token'
       },
       credentials: 'same-origin'
@@ -53,7 +53,7 @@ describe('createFetchAuthClient', () => {
     expect(mockFetch).toHaveBeenCalledWith('http://api.example.com/test', expect.objectContaining({
       method: 'GET',
       headers: {
-        'Content-Type': 'application/json'
+        Accept: 'application/json'
       }
     }));
   });
@@ -76,7 +76,7 @@ describe('createFetchAuthClient', () => {
     expect(mockFetch).toHaveBeenCalledWith('http://api.example.com/test', expect.objectContaining({
       method: 'GET',
       headers: {
-        'Content-Type': 'application/json'
+        Accept: 'application/json'
       },
       credentials: 'include'
     }));
@@ -288,5 +288,30 @@ describe('createFetchAuthClient — CSRF auto-header', () => {
 
     const init = mockFetch.mock.calls[0]![1] as RequestInit;
     expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('custom-value');
+  });
+});
+
+describe('CSRF recovery', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('retries once with the cookie the server handed out, and never loops', async () => {
+    const doc = { cookie: '' };
+    vi.stubGlobal('document', doc);
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const token = (init.headers as Record<string, string>)['X-CSRF-Token'];
+      doc.cookie = 'authcore_token_csrf=fresh';
+      return token === 'fresh'
+        ? { ok: true, status: 200, json: async () => ({ done: true }) }
+        : { ok: false, status: 403, json: async () => ({ error: 'CSRF', code: 'CSRF_INVALID' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createFetchAuthClient({ baseUrl: 'http://x', mode: 'cookie', getToken: () => null });
+    await expect(client.post('/refresh')).resolves.toEqual({ done: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockImplementation(async () => ({ ok: false, status: 403, json: async () => ({ error: 'CSRF', code: 'CSRF_INVALID' }) }) as never);
+    fetchMock.mockClear();
+    await expect(client.post('/refresh')).rejects.toMatchObject({ code: 'CSRF_INVALID' });
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(2);
   });
 });

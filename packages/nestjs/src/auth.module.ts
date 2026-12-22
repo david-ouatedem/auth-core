@@ -1,6 +1,7 @@
 import { Module, Global } from '@nestjs/common'
-import type { DynamicModule } from '@nestjs/common'
-import { createAuth as createCoreAuth } from '@authcore/core'
+import type { DynamicModule, FactoryProvider, ModuleMetadata, Provider } from '@nestjs/common'
+import { createAuth as createCoreAuth, DEFAULT_COOKIE_NAME } from '@authcore/core'
+import type { AuthHttpOptions } from '@authcore/core'
 import type { AuthCoreConfig } from '@authcore/types'
 import { AuthController } from './auth.controller.js'
 import { AuthGuard } from './auth.guard.js'
@@ -15,16 +16,57 @@ import {
   AUTH_CSRF_ENABLED,
 } from './constants.js'
 
-export interface AuthModuleOptions extends AuthCoreConfig {
-  /** Base URL used to build links in emails (e.g. 'https://myapp.com') */
-  baseUrl?: string
-  /**
-   * When true, the controller sets/clears an httpOnly cookie on
-   * register/login/logout/accept-invitation. Requires `@nestjs/platform-express`
-   * and `cookie-parser` middleware registered in `main.ts`.
-   */
-  useCookies?: boolean
-}
+/** `useCookies` requires `@nestjs/platform-express`, the default platform. */
+export interface AuthModuleOptions
+  extends AuthCoreConfig,
+    Omit<AuthHttpOptions, 'routes' | 'cookieName'> {}
+
+export interface AuthModuleAsyncOptions
+  extends Pick<ModuleMetadata, 'imports'>,
+    Pick<FactoryProvider<AuthModuleOptions>, 'useFactory' | 'inject'> {}
+
+// Deliberately not exported from the module: the full config contains `session.secret`.
+const AUTH_CONFIG = Symbol('AUTH_CONFIG')
+
+const sharedProviders: Provider[] = [
+  {
+    provide: AUTH_CORE,
+    inject: [AUTH_CONFIG],
+    useFactory: (options: AuthModuleOptions) => createCoreAuth(options),
+  },
+  {
+    provide: AUTH_MODULE_OPTIONS,
+    inject: [AUTH_CONFIG],
+    useFactory: (options: AuthModuleOptions): AuthHttpOptions => ({
+      baseUrl: options.baseUrl ?? '',
+      useCookies: options.useCookies ?? false,
+      ...(options.pages ? { pages: options.pages } : {}),
+      ...(options.oauthSuccessRedirect ? { oauthSuccessRedirect: options.oauthSuccessRedirect } : {}),
+      ...(options.magicLinkSuccessRedirect
+        ? { magicLinkSuccessRedirect: options.magicLinkSuccessRedirect }
+        : {}),
+    }),
+  },
+  {
+    provide: AUTH_COOKIE_NAME,
+    inject: [AUTH_CONFIG],
+    useFactory: (options: AuthModuleOptions) => options.session.cookieName ?? DEFAULT_COOKIE_NAME,
+  },
+  {
+    provide: AUTH_USE_COOKIES,
+    inject: [AUTH_CONFIG],
+    useFactory: (options: AuthModuleOptions) => options.useCookies ?? false,
+  },
+  {
+    provide: AUTH_CSRF_ENABLED,
+    inject: [AUTH_CONFIG],
+    useFactory: (options: AuthModuleOptions) => options.session.csrf === true,
+  },
+  AuthGuard,
+  AuthOptionalGuard,
+  RolesGuard,
+  CsrfGuard,
+]
 
 /**
  * NestJS module for AuthCore.
@@ -48,56 +90,35 @@ export interface AuthModuleOptions extends AuthCoreConfig {
 @Module({})
 export class AuthModule {
   static register(options: AuthModuleOptions): DynamicModule {
-    const authCoreProvider = {
-      provide: AUTH_CORE,
-      useFactory: () => createCoreAuth(options),
-    }
+    return AuthModule.registerAsync({ useFactory: () => options })
+  }
 
-    const optionsProvider = {
-      provide: AUTH_MODULE_OPTIONS,
-      useValue: { baseUrl: options.baseUrl ?? '' },
-    }
-
-    const cookieNameProvider = {
-      provide: AUTH_COOKIE_NAME,
-      useValue: options.session.cookieName ?? 'authcore_token',
-    }
-
-    const useCookiesProvider = {
-      provide: AUTH_USE_COOKIES,
-      useValue: options.useCookies ?? false,
-    }
-
-    const csrfEnabledProvider = {
-      provide: AUTH_CSRF_ENABLED,
-      useValue: options.session.csrf === true,
-    }
-
+  /**
+   * Like `register`, but the options come from a factory that can inject
+   * providers and may return a promise.
+   *
+   * @example
+   * ```ts
+   * AuthModule.registerAsync({
+   *   imports: [PrismaModule],
+   *   inject: [PrismaService],
+   *   useFactory: (prisma: PrismaService) => ({
+   *     db: prismaAdapter(prisma),
+   *     session: { strategy: 'jwt', secret: process.env.AUTH_SECRET! },
+   *   }),
+   * })
+   * ```
+   */
+  static registerAsync(options: AuthModuleAsyncOptions): DynamicModule {
     return {
       module: AuthModule,
+      imports: options.imports ?? [],
       controllers: [AuthController],
       providers: [
-        authCoreProvider,
-        optionsProvider,
-        cookieNameProvider,
-        useCookiesProvider,
-        csrfEnabledProvider,
-        AuthGuard,
-        AuthOptionalGuard,
-        RolesGuard,
-        CsrfGuard,
+        { provide: AUTH_CONFIG, useFactory: options.useFactory, inject: options.inject ?? [] },
+        ...sharedProviders,
       ],
-      exports: [
-        authCoreProvider,
-        optionsProvider,
-        cookieNameProvider,
-        useCookiesProvider,
-        csrfEnabledProvider,
-        AuthGuard,
-        AuthOptionalGuard,
-        RolesGuard,
-        CsrfGuard,
-      ],
+      exports: sharedProviders,
     }
   }
 }

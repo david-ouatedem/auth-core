@@ -19,7 +19,7 @@ Frontend packages like `@authcore/react` and `@authcore/core-web` only need type
 - `User` -- full user record (includes `passwordHash`, server-side only)
 - `PublicUser` -- safe user shape returned to clients (no `passwordHash`)
 - `Token` -- token record stored in the database
-- `TokenType` -- `'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'SESSION' | 'INVITATION'`
+- `TokenType` -- `'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'SESSION' | 'INVITATION' | 'REFRESH' | 'MAGIC_LINK' | 'RECOVERY_CODE'`
 
 ### Input types
 

@@ -4,7 +4,7 @@ Express API backend + React SPA frontend, communicating via JWT Bearer tokens.
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 20.11+
 - PostgreSQL (or Docker)
 
 ## Setup
@@ -13,8 +13,7 @@ Express API backend + React SPA frontend, communicating via JWT Bearer tokens.
 
 ```bash
 cd backend
-cp .env.example .env
-# Edit .env with your DATABASE_URL and AUTH_SECRET
+# .env was created with a random AUTH_SECRET: set DATABASE_URL in it
 
 pnpm install
 npx prisma db push
@@ -25,7 +24,6 @@ pnpm dev
 
 ```bash
 cd frontend
-cp .env.example .env
 pnpm install
 pnpm dev
 ```

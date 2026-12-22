@@ -1,5 +1,4 @@
 import express from 'express'
-import cookieParser from 'cookie-parser'
 import path from 'node:path'
 import { PrismaClient } from '@prisma/client'
 import { prismaAdapter } from '@authcore/prisma-adapter'
@@ -9,12 +8,11 @@ const prisma = new PrismaClient()
 const app = express()
 const port = Number(process.env.PORT) || 3000
 
-app.use(cookieParser())
 app.use(express.json())
 
 const auth = createAuth({
   db: prismaAdapter(prisma),
-  session: { strategy: 'jwt', secret: process.env.AUTH_SECRET || 'dev-secret-change-me-in-production!!' },
+  session: { strategy: 'jwt', secret: process.env.AUTH_SECRET! },
 })
 
 app.use('/auth', auth.router({ useCookies: true }))

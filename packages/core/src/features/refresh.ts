@@ -1,4 +1,5 @@
-import type { DatabaseAdapter, Token } from '@authcore/types'
+import type { DatabaseAdapter } from '@authcore/types'
+import { consumeToken } from './consumeToken.js'
 import { generateOpaqueToken, hashToken } from '../utils/token.js'
 
 const DEFAULT_REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
@@ -35,17 +36,13 @@ export async function rotateRefreshToken(params: {
 }): Promise<{ userId: string; newRawToken: string }> {
   const { rawToken, db, ttlMs = DEFAULT_REFRESH_TTL_MS } = params
 
-  const tokenRecord: Token | null = await db.findToken(rawToken, 'REFRESH')
-  if (!tokenRecord) {
-    throw new Error('Invalid or expired refresh token')
-  }
-  if (tokenRecord.expiresAt < new Date()) {
-    await db.deleteToken(tokenRecord.id)
-    throw new Error('Invalid or expired refresh token')
-  }
+  const tokenRecord = await consumeToken({
+    rawToken,
+    type: 'REFRESH',
+    db,
+    errorMessage: 'Invalid or expired refresh token',
+  })
 
-  // Rotate: delete old, issue new
-  await db.deleteToken(tokenRecord.id)
   const newRawToken = await issueRefreshToken({ userId: tokenRecord.userId, db, ttlMs })
 
   return { userId: tokenRecord.userId, newRawToken }
@@ -58,12 +55,12 @@ export async function rotateRefreshToken(params: {
 export async function revokeRefreshToken(params: {
   rawToken: string
   db: DatabaseAdapter
-}): Promise<void> {
+}): Promise<{ userId: string } | null> {
   const { rawToken, db } = params
   const tokenRecord = await db.findToken(rawToken, 'REFRESH')
-  if (tokenRecord) {
-    await db.deleteToken(tokenRecord.id)
-  }
+  if (!tokenRecord) return null
+  await db.deleteToken(tokenRecord.id)
+  return { userId: tokenRecord.userId }
 }
 
 /**

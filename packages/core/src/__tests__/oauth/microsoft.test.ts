@@ -112,8 +112,18 @@ describe('createMicrosoftProvider', () => {
       )
       expect(info.id).toBe('user-1')
       expect(info.email).toBe('a@b.com')
-      expect(info.emailVerified).toBe(true)
       expect(info.name).toBe('Alice')
+    })
+
+    it.each([
+      ['another tenant, unconfirmed', {}, { tid: 'attacker-tenant' }, false],
+      ['another tenant, domain confirmed', {}, { tid: 'other', xms_edov: true }, true],
+      ['a personal account', {}, { tid: '9188040d-6c67-4c5b-b112-36a304b66dad' }, true],
+      ['a pinned tenant', { tenant: 'contoso.com' }, { tid: 'contoso' }, true],
+    ])('trusts the email only when ownership is established: %s', async (_name, config, claims, expected) => {
+      const provider = createMicrosoftProvider({ ...CFG, ...config })
+      const info = await provider.getUserInfo('access', buildIdToken({ sub: 'u', email: 'a@b.com', ...claims }))
+      expect(info.emailVerified).toBe(expected)
     })
 
     it('falls back to preferred_username if email claim is missing', async () => {

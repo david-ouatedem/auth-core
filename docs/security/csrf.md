@@ -1,6 +1,6 @@
 # CSRF Protection
 
-AuthCore 0.10 ships an opt-in synchronizer-token CSRF protection for cookie mode. It's **off by default** for backward compatibility.
+AuthCore ships an opt-in CSRF protection for cookie mode. It is **off by default**; we recommend turning it on.
 
 ## When you need it
 
@@ -29,7 +29,7 @@ app.use('/auth', auth.router({ useCookies: true }))
 2. On every state-changing request (POST/PUT/PATCH/DELETE), the client must echo the cookie value back in the `X-CSRF-Token` header.
 3. Server middleware/guard verifies they match (timing-safe). Mismatch → 403 with `code: 'CSRF_INVALID'`.
 4. GET / HEAD / OPTIONS are exempt.
-5. First request before the cookie is set (e.g. the initial register/login) is also exempt — there's no cookie to compare against yet.
+5. A request that carries no auth cookie at all (the first login) is exempt. One that carries an auth cookie but no CSRF cookie is refused, and the 403 answer sets a new CSRF cookie so the client can retry. The SDK does it for you.
 
 ## Client integration
 
@@ -56,14 +56,12 @@ NestJS's idiom is per-controller / per-route guards. To protect every state-chan
 
 ```ts
 import { NestFactory, Reflector } from '@nestjs/core'
-import cookieParser from 'cookie-parser'
 import { CsrfGuard } from '@authcore/nestjs'
 import { AppModule } from './app.module'
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule)
-  app.use(cookieParser())
-  app.useGlobalGuards(app.get(CsrfGuard))
+    app.useGlobalGuards(app.get(CsrfGuard))
   await app.listen(3000)
 }
 bootstrap()

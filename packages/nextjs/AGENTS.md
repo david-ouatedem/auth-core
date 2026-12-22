@@ -52,7 +52,7 @@ if (!user) redirect('/login')
 5. **Email features need an email adapter**: `emailVerification`, `passwordReset`, `invitation`, `magicLink` all require `email: { provider, from }` (`@authcore/resend-adapter` or `@authcore/nodemailer-adapter`).
 6. **Direct-core callers must pass URLs**: `auth.forgotPassword(input, { resetUrl })`, `auth.invite(input, { inviteUrl })`, `auth.sendMagicLink(input, { magicLinkUrl })`. A missing URL throws `MISSING_URL` on purpose.
 7. **Cookie mode**: the cookie name is `session.cookieName` (default `authcore_token`) and is shared by routes and middleware. Do not set a different name in different places. With `session.csrf: true`, send `X-CSRF-Token` (value of the `<cookieName>_csrf` cookie) on POST/PUT/PATCH/DELETE.
-8. **Roles**: `rbac.defaultRole` (default `'user'`); the role is in the JWT. Gate routes with the adapter's `requireRole('admin')` / `@Roles('admin')` after the auth middleware/guard.
+8. **Roles**: `rbac.defaultRole` (default `'user'`); the role is in the JWT. Invitations can only grant the default role or the inviter's own unless `rbac.canInvite` allows more. Gate routes with the adapter's `requireRole('admin')` / `@Roles('admin')` after the auth middleware/guard.
 9. **Do not weaken security defaults**: keep bcrypt rounds >= 12, do not return different responses for unknown emails on forgot-password (it always returns 200), do not store raw tokens.
 10. When unsure about an option name, read the docs below instead of guessing.
 

@@ -154,8 +154,9 @@ export function createDrizzleAdapter(db: DrizzleDb, schema: DrizzleSchema): Data
       return row ? mapToken(row) : null
     },
 
-    async deleteToken(id: string): Promise<void> {
-      await db.delete(tokens).where(eq(tokens.id, id))
+    async deleteToken(id: string): Promise<boolean> {
+      const removed = await db.delete(tokens).where(eq(tokens.id, id)).returning({ id: tokens.id })
+      return removed.length > 0
     },
 
     async deleteExpiredTokens(): Promise<void> {
@@ -195,6 +196,10 @@ export function createDrizzleAdapter(db: DrizzleDb, schema: DrizzleSchema): Data
       if (data.expiresAt !== undefined) values['expiresAt'] = data.expiresAt
       const inserted = await db.insert(oauthAccounts).values(values).returning()
       return mapOAuthAccount(inserted[0])
+    },
+
+    async deleteOAuthAccountsByUser(userId: string): Promise<void> {
+      await db.delete(oauthAccounts).where(eq(oauthAccounts.userId, userId))
     },
 
     async updateOAuthAccount(

@@ -78,7 +78,6 @@ const auth = createAuth({
   },
 })
 
-app.use(cookieParser())             // required for cookie reads
 app.use('/auth', auth.router({ useCookies: true }))
 app.get('/dashboard', auth.middleware(), (req, res) => res.json({ user: req.user }))
 ```

@@ -88,7 +88,7 @@ describe('generateAppleClientSecret', () => {
 
 describe('createAppleProvider', () => {
   describe('authorize URL', () => {
-    it('points at https://appleid.apple.com/auth/authorize with response_mode=query', () => {
+    it('points at https://appleid.apple.com/auth/authorize with the form_post mode Apple requires for scopes', () => {
       const provider = createAppleProvider(APPLE_CFG())
       const url = new URL(
         provider.authorize({ state: 's', codeChallenge: 'c', redirectUri: 'https://app/cb' }),
@@ -96,7 +96,7 @@ describe('createAppleProvider', () => {
       expect(url.origin).toBe('https://appleid.apple.com')
       expect(url.pathname).toBe('/auth/authorize')
       expect(url.searchParams.get('response_type')).toBe('code')
-      expect(url.searchParams.get('response_mode')).toBe('query')
+      expect(url.searchParams.get('response_mode')).toBe('form_post')
       expect(url.searchParams.get('scope')).toBe('name email')
       expect(url.searchParams.get('code_challenge_method')).toBe('S256')
     })

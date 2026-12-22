@@ -25,28 +25,59 @@
     "dist",
     "README.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "publishConfig": {
     "access": "public"
   },
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     },
     "./pg": {
-      "import": "./dist/pg/index.js",
-      "types": "./dist/pg/index.d.ts"
+      "import": {
+        "types": "./dist/pg/index.d.ts",
+        "default": "./dist/pg/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/pg/index.d.ts",
+        "default": "./dist/cjs/pg/index.js"
+      }
     },
     "./sqlite": {
-      "import": "./dist/sqlite/index.js",
-      "types": "./dist/sqlite/index.d.ts"
+      "import": {
+        "types": "./dist/sqlite/index.d.ts",
+        "default": "./dist/sqlite/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/sqlite/index.d.ts",
+        "default": "./dist/cjs/sqlite/index.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "pg": [
+        "./dist/cjs/pg/index.d.ts"
+      ],
+      "sqlite": [
+        "./dist/cjs/sqlite/index.d.ts"
+      ]
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -56,7 +87,7 @@
     "@authcore/types": "workspace:^"
   },
   "peerDependencies": {
-    "drizzle-orm": ">=0.30.0 <0.40.0"
+    "drizzle-orm": ">=0.30.0 <0.46.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.0",
@@ -65,7 +96,7 @@
     "better-sqlite3": "^11.0.0",
     "dotenv": "^16.4.0",
     "drizzle-kit": "^0.27.0",
-    "drizzle-orm": "^0.36.0",
+    "drizzle-orm": "^0.45.2",
     "pg": "^8.12.0",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"

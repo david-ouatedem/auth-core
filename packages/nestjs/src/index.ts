@@ -1,5 +1,5 @@
 export { AuthModule } from './auth.module.js'
-export type { AuthModuleOptions } from './auth.module.js'
+export type { AuthModuleOptions, AuthModuleAsyncOptions } from './auth.module.js'
 export { AuthController } from './auth.controller.js'
 export { AuthGuard } from './auth.guard.js'
 export { AuthOptionalGuard } from './auth-optional.guard.js'

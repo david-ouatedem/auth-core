@@ -21,16 +21,22 @@
     "access": "public"
   },
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.cjs.json && node ../../scripts/mark-cjs.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -39,7 +45,7 @@
     "@authcore/types": "workspace:^"
   },
   "peerDependencies": {
-    "resend": "^4.0.0"
+    "resend": "^4.0.0 || ^5.0.0 || ^6.0.0"
   },
   "devDependencies": {
     "resend": "^4.0.0",
@@ -50,6 +56,9 @@
     "dist",
     "README.md"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "license": "MIT",
   "homepage": "https://david-ouatedem.github.io/auth-core/",
   "bugs": {

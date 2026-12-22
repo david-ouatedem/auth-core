@@ -13,7 +13,7 @@ app.use(express.json())
 
 const auth = createAuth({
   db: prismaAdapter(prisma),
-  session: { strategy: 'jwt', secret: process.env.AUTH_SECRET || 'dev-secret-change-me-in-production!!' },
+  session: { strategy: 'jwt', secret: process.env.AUTH_SECRET! },
 })
 
 app.use('/auth', auth.router())

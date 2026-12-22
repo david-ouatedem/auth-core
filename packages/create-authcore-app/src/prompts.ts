@@ -64,7 +64,7 @@ export async function main() {
 
   if (project.template === 'api-only') {
     steps.push(
-      `cd backend && cp .env.example .env  # Edit with your settings`,
+      `cd backend  # Set DATABASE_URL in .env`,
       `${project.packageManager} install`,
       `npx prisma db push`,
       `${runCmd} dev`,
@@ -73,7 +73,7 @@ export async function main() {
     )
   } else if (project.template === 'monorepo') {
     steps.push(
-      `cp .env.example .env  # Edit with your settings`,
+      `# Set DATABASE_URL in server/.env`,
       `cd server && ${project.packageManager} install && npx prisma db push && cd ..`,
       `cd client && ${project.packageManager} install && cd ..`,
       `# Terminal 1: cd server && ${runCmd} dev`,
@@ -81,7 +81,7 @@ export async function main() {
     )
   } else {
     steps.push(
-      `cp .env.example .env  # Set VITE_API_URL`,
+      `# Set VITE_API_URL in .env`,
       `${project.packageManager} install`,
       `${runCmd} dev`,
     )

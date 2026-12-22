@@ -247,9 +247,9 @@ const auth = createAuth({
     strategy: 'jwt',
     secret: process.env.AUTH_SECRET!,
     expiresIn: '15m',           // short-lived JWT; pair with refresh tokens
-    refreshExpiresIn: '30d',    // refresh-token expiry (0.10+)
+    refreshExpiresIn: '30d',    // refresh-token expiry
     cookieName: 'my_token',     // optional; default 'authcore_token'
-    csrf: true,                 // opt-in CSRF protection in cookie mode (0.10+)
+    csrf: true,                 // opt-in CSRF protection in cookie mode
   },
 
   // Email (required for email verification + password reset)
@@ -273,7 +273,7 @@ const auth = createAuth({
     onSignIn: (user) => console.log('Signed in:', user.email),
   },
 
-  // OAuth providers (0.11+)
+  // OAuth providers
   oauth: {
     google: createGoogleProvider({
       clientId: process.env.GOOGLE_CLIENT_ID!,
@@ -298,10 +298,10 @@ All endpoints are mounted under the prefix you choose (e.g. `/auth`).
 | POST | `/reset-password` | Reset password with token |
 | POST | `/invite` | Invite a user by email (requires auth) |
 | POST | `/accept-invitation` | Accept invitation, set password |
-| POST | `/refresh` | Rotate refresh token, get new JWT (0.10+) |
-| POST | `/revoke` | Revoke a refresh token, idempotent (0.10+) |
-| GET | `/oauth/:provider` | Begin OAuth flow (0.11+) |
-| GET | `/oauth/:provider/callback` | OAuth callback (0.11+) |
+| POST | `/refresh` | Rotate refresh token, get new JWT |
+| POST | `/revoke` | Revoke a refresh token, idempotent |
+| GET | `/oauth/:provider` | Begin OAuth flow |
+| GET | `/oauth/:provider/callback` | OAuth callback |
 
 ## RBAC
 
@@ -338,24 +338,50 @@ AuthCore requires `User` and `Token` tables. With Prisma:
 
 ```prisma
 model User {
-  id            String   @id @default(uuid())
-  email         String   @unique
-  passwordHash  String
-  emailVerified Boolean  @default(false)
-  role          String   @default("user")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-  tokens        Token[]
+  id               String         @id @default(uuid())
+  email            String         @unique
+  passwordHash     String
+  emailVerified    Boolean        @default(false)
+  role             String         @default("user")
+  twoFactorEnabled Boolean        @default(false)
+  /// Base32-encoded TOTP secret. NULL means 2FA is not enrolled.
+  twoFactorSecret  String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  tokens           Token[]
+  oauthAccounts    OAuthAccount[]
+}
+
+model OAuthAccount {
+  id                String    @id @default(uuid())
+  userId            String
+  /// Stable provider id, e.g. "google", "github".
+  provider          String
+  /// The user's identifier at the provider (Google's `sub`, GitHub's numeric id, etc.).
+  providerAccountId String
+  accessToken       String
+  refreshToken      String?
+  expiresAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
 }
 
 model Token {
   id        String    @id @default(uuid())
   userId    String
   type      TokenType
+  /// SHA-256 hash of the raw token. Never store the raw token.
   token     String    @unique
   expiresAt DateTime
   createdAt DateTime  @default(now())
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([type, expiresAt])
+  @@index([userId, type])
 }
 
 enum TokenType {
@@ -363,6 +389,9 @@ enum TokenType {
   PASSWORD_RESET
   SESSION
   INVITATION
+  REFRESH
+  MAGIC_LINK
+  RECOVERY_CODE
 }
 ```
 

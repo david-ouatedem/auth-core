@@ -1,24 +1,24 @@
 # OAuth (Sign in with Google)
 
-AuthCore 0.11 ships OAuth 2.0 + PKCE support. Google is the bundled provider; the `OAuthProvider` interface lets you (or the community) add others without changing core.
+AuthCore supports OAuth 2.0 with PKCE. Google, GitHub, Microsoft, Discord and Apple are bundled; the `OAuthProvider` interface lets you (or the community) add others without changing core.
 
 ## How it works
 
 The flow follows the [OAuth 2.0 Authorization Code + PKCE](https://datatracker.ietf.org/doc/html/rfc7636) spec.
 
 1. App redirects the user to `GET /auth/oauth/google`.
-2. AuthCore generates a PKCE code verifier, builds an HMAC-signed state envelope, and 302s the user to Google's authorization URL.
+2. AuthCore generates a PKCE code verifier, builds an HMAC-signed state envelope, stores it in a short-lived httpOnly cookie, and 302s the user to Google's authorization URL.
 3. User consents at Google, which 302s back to `GET /auth/oauth/google/callback?code=…&state=…`.
-4. AuthCore verifies the HMAC on `state`, checks it hasn't expired (10 min TTL), and confirms `redirectUri` matches what was sent originally.
+4. AuthCore checks that `state` matches the browser's cookie, verifies its HMAC, checks it hasn't expired (10 min TTL), and confirms `redirectUri` matches what was sent originally.
 5. AuthCore exchanges the `code` (+ PKCE verifier) for tokens, fetches the user profile.
 6. **Auto-link policy:**
    - Existing `OAuthAccount` row → load the linked user.
    - No `OAuthAccount`, no local user with this email → create a new user (with a sentinel password hash that can never match a password).
-   - No `OAuthAccount`, local user with this email, **provider says email is verified** → link the OAuth account to the existing user.
+   - No `OAuthAccount`, local user with this email, **provider says email is verified** → link the OAuth account to the existing user. If that local account had never verified its email, its password, sessions and other links are dropped first: whoever created it did not own the address.
    - No `OAuthAccount`, local user with this email, **provider says email is NOT verified** → throw `EMAIL_NOT_VERIFIED_BY_PROVIDER` (409). Sign in with password first.
-7. AuthCore mints a JWT + refresh token (same as `login`) and either sets cookies (cookie mode) or returns JSON (api mode).
+7. AuthCore mints a JWT + refresh token (same as `login`) and either sets cookies (cookie mode) or returns JSON (api mode). If the user has 2FA enabled, they get a [challenge](/security/two-factor) instead.
 
-State is **stateless** — the HMAC envelope carries the nonce, provider id, PKCE verifier, redirect URI, and issued-at timestamp. There is no DB write at the start of the flow.
+State is **stateless** — the HMAC envelope carries the nonce, provider id, redirect URI, and issued-at timestamp. The PKCE verifier is derived from the nonce and the server secret, so it never appears in a URL. There is no DB write at the start of the flow.
 
 ## Server setup
 
@@ -86,7 +86,7 @@ await app.register(auth.plugin({
 
 1. Go to the [Google Cloud Console](https://console.cloud.google.com/apis/credentials).
 2. Create an OAuth 2.0 Client ID (type: Web application).
-3. **Authorized redirect URI** must be exactly `${baseUrl}/auth/oauth/google/callback`.
+3. **Authorized redirect URI** must be exactly `${baseUrl}/auth/oauth/google/callback` (`/auth` being the path you mount the routes at, `/api/auth` with Next.js).
 4. Save Client ID + Client Secret to environment variables.
 
 ## Client setup (`@authcore/react`)
@@ -146,10 +146,10 @@ const apple = createAppleProvider({
 4. Store the `.p8` contents in `APPLE_PRIVATE_KEY` — full PEM including `-----BEGIN PRIVATE KEY-----` / `-----END PRIVATE KEY-----`.
 
 **Notes:**
-- AuthCore uses `response_mode=query` so the existing AuthCore callback (GET) handles Apple's response — no body-parser changes needed.
+- Apple answers with a cross-site form POST (`response_mode=form_post`). Every adapter parses it for you.
 - Apple's `email_verified` may be returned as the string `"true"` or as a boolean — AuthCore normalizes both.
 - Apple users may sign in with [private relay emails](https://support.apple.com/en-us/HT210425) (`*@privaterelay.appleid.com`). These are real forwarding addresses; treat them like any other email.
-- The user's **name** is delivered only on the first sign-in, via a form field that AuthCore doesn't read in query mode. The sign-in still works — the AuthCore user is created with `name` unset and the user can edit later.
+- The user's **name** is delivered only on the first sign-in, via a form field that AuthCore doesn't read. The sign-in still works — the AuthCore user is created with `name` unset and the user can edit later.
 - The client secret JWT has a 10-minute TTL by default (configurable via `clientSecretTtlSeconds`). A fresh JWT is minted on every exchange.
 
 ### Discord
@@ -194,7 +194,7 @@ const microsoft = createMicrosoftProvider({
 
 **Notes:**
 - AuthCore reads identity claims (sub/email/name) from the OpenID Connect `id_token` returned in the token exchange — no extra Microsoft Graph call when the id_token is present.
-- Microsoft doesn't expose an `email_verified` claim, so emails are treated as verified (Microsoft verifies before issuing accounts).
+- Any tenant administrator can set an arbitrary email on their users, so AuthCore treats the email as verified only for personal accounts, when `tenant` is pinned to your own tenant id, or when Microsoft sends the `xms_edov` claim. Otherwise it is never linked to an existing account.
 - Falls back to Microsoft Graph `/me` if the id_token is missing the email claim.
 
 ### GitHub
@@ -268,8 +268,9 @@ Then register it alongside Google: `oauth: { google, github }`. The framework ro
 
 | Code | HTTP | Cause |
 |------|------|-------|
+| `OAUTH_DENIED` | 400 | The user cancelled, or the provider reported an error |
 | `OAUTH_PROVIDER_UNKNOWN` | 400 | Provider id not registered in `config.oauth` |
-| `INVALID_TOKEN` | 401 | State HMAC invalid, expired, or `redirectUri` mismatch |
+| `INVALID_TOKEN` | 401 | State missing from this browser, invalid, expired, or `redirectUri` mismatch |
 | `OAUTH_EXCHANGE_FAILED` | 502 | Provider's token endpoint returned non-2xx |
 | `OAUTH_USERINFO_FAILED` | 502 | Provider's userinfo endpoint returned non-2xx |
 | `EMAIL_NOT_VERIFIED_BY_PROVIDER` | 409 | A local user exists with that email but the provider hasn't verified ownership |

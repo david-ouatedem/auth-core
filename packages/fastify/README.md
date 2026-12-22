@@ -12,14 +12,12 @@ npm install @authcore/fastify @authcore/prisma-adapter
 
 ```ts
 import Fastify from 'fastify'
-import cookie from '@fastify/cookie'
 import { createAuth } from '@authcore/fastify'
 import { prismaAdapter } from '@authcore/prisma-adapter'
 import { PrismaClient } from '@prisma/client'
 
 const prisma = new PrismaClient()
 const app = Fastify()
-await app.register(cookie)
 
 const auth = createAuth({
   db: prismaAdapter(prisma),
@@ -68,7 +66,6 @@ const auth = createAuth({
     cookieName: 'my_token',
   },
 })
-await app.register(cookie)
 await app.register(auth.plugin({ useCookies: true }), { prefix: '/auth' })
 app.get('/dashboard', { preHandler: [auth.authRequired()] }, async (req) => ({ user: req.user }))
 ```

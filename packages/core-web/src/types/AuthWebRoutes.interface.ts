@@ -4,6 +4,7 @@ export interface AuthWebRoutesInterface {
   logout?: string
   me?: string
   verifyEmail?: string
+  resendVerification?: string
   forgotPassword?: string
   resetPassword?: string
   invite?: string

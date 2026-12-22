@@ -137,6 +137,19 @@ describeIf('@authcore/drizzle-adapter/pg (integration)', () => {
   })
 
   describe('Token operations', () => {
+    it('lets a single caller claim a token under concurrency', async () => {
+      const db = adapter()
+      const user = await db.createUser({ email: 'race@example.com', passwordHash: 'h' })
+      const { id } = await db.createToken({
+        userId: user.id,
+        type: 'REFRESH',
+        token: hashToken('race'),
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      const claims = await Promise.all(Array.from({ length: 10 }, () => db.deleteToken(id)))
+      expect(claims.filter(Boolean)).toHaveLength(1)
+    })
+
     it('creates + finds tokens of every type that exists in the enum', async () => {
       const a = adapter()
       const u = await a.createUser({ email: 't@example.com', passwordHash: 'h' })
@@ -220,6 +233,20 @@ describeIf('@authcore/drizzle-adapter/pg (integration)', () => {
   })
 
   describe('OAuthAccount operations', () => {
+    it('unlinks only the accounts of the given user', async () => {
+      const db = adapter()
+      const link = async (name: string) => {
+        const user = await db.createUser({ email: `${name}@example.com`, passwordHash: 'h' })
+        await db.createOAuthAccount({ userId: user.id, provider: 'google', providerAccountId: name, accessToken: 'a' })
+        return user.id
+      }
+      const first = await link('first')
+      await link('second')
+      await db.deleteOAuthAccountsByUser(first)
+      expect(await db.findOAuthAccount('google', 'first')).toBeNull()
+      expect(await db.findOAuthAccount('google', 'second')).not.toBeNull()
+    })
+
     it('creates, finds, updates, and enforces uniqueness', async () => {
       const a = adapter()
       const uA = await a.createUser({ email: 'oa@example.com', passwordHash: 'h' })

@@ -55,6 +55,7 @@ model Token {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([type, expiresAt])
+  @@index([userId, type])
 }
 
 enum TokenType {

@@ -1,6 +1,6 @@
 # Two-Factor Authentication (TOTP)
 
-AuthCore 0.12 ships built-in TOTP-based 2FA. Users enroll once with an authenticator app (Google Authenticator, 1Password, Authy, Bitwarden — anything that scans an `otpauth://` URL), and from then on their sign-in flow has two steps:
+AuthCore ships built-in TOTP-based 2FA. Users enroll once with an authenticator app (Google Authenticator, 1Password, Authy, Bitwarden — anything that scans an `otpauth://` URL), and from then on their sign-in flow has two steps:
 
 1. Email + password → AuthCore returns a short-lived **challenge token**.
 2. Challenge token + 6-digit code → AuthCore returns a full session.
@@ -12,6 +12,8 @@ Plus 10 one-time **recovery codes** issued at enrollment, so a lost device doesn
 - **RFC 6238 TOTP** (SHA-1, 6 digits, 30-second period). Built from the RFC spec — zero dependencies. Verified against the RFC 6238 Appendix B test vectors.
 - **±1 step drift tolerance** (90-second acceptance window), per RFC 6238 §5.2.
 - **Recovery codes**: 10 codes per user, `xxxx-xxxx-xxxx` format, SHA-256 hashed at rest, single-use.
+- **Every sign-in method is covered**: password, magic link and OAuth all return the challenge when the account has 2FA.
+- **An active setup cannot be replaced**: `/2fa/setup` answers 409 `TWO_FACTOR_ALREADY_ENABLED` until 2FA is disabled.
 - **Disable requires password re-entry** so a stolen session cookie can't silently turn 2FA off.
 - **Challenge tokens are scoped JWTs**: they carry `scope: '2fa-pending'` and cannot be reused as session tokens (and vice versa).
 - Available on every framework adapter (Express, Fastify, NestJS, Next.js) and the React SDK.
@@ -42,7 +44,7 @@ Make sure to `db:push` (or generate a migration) — Prisma schema now has `twoF
 
 ## The login flow changes
 
-`POST /auth/login` now returns one of two shapes:
+`POST /auth/login` returns one of two shapes:
 
 **Without 2FA** (existing behavior):
 ```json
@@ -53,6 +55,8 @@ Make sure to `db:push` (or generate a migration) — Prisma schema now has `twoF
 ```json
 { "requires2FA": true, "challengeToken": "eyJhbGc..." }
 ```
+
+Magic links and OAuth callbacks opened in the browser redirect with `#requires2FA=true&challengeToken=…`; `handleMagicLinkCallback()` and `handleOAuthCallback()` return that challenge.
 
 The challenge token is a JWT with `scope: '2fa-pending'` and a 5-minute TTL. The client checks for `requires2FA` and either prompts for a TOTP code → `/auth/2fa/verify`, or offers the recovery-code flow → `/auth/2fa/recovery`.
 
@@ -154,7 +158,7 @@ async function onUseRecoveryCode(code: string) {
 }
 ```
 
-Recovery codes are single-use. After consumption the matching token row is deleted, so a second attempt with the same code fails with `INVALID_RECOVERY_CODE` (401). It's good UX to suggest re-running `setupTwoFactor` after a recovery-code use — that regenerates all 10 codes.
+Recovery codes are single-use. After consumption the matching token row is deleted, so a second attempt with the same code fails with `INVALID_RECOVERY_CODE` (401). Case and surrounding spaces do not matter. To get 10 new codes, the user disables 2FA with their password and sets it up again.
 
 ## Security notes
 
@@ -162,12 +166,14 @@ Recovery codes are single-use. After consumption the matching token row is delet
 - **Challenge tokens have a 5-minute TTL.** Long enough for the user to fetch their authenticator, short enough to limit the replay window if a token is intercepted.
 - **Recovery codes are stored as SHA-256 hashes.** A leaked database doesn't expose the raw codes — same property as every other AuthCore token.
 - **Disable requires password re-entry.** Even with a stolen session cookie, an attacker can't turn 2FA off without the password.
+- **Codes are not rate-limited by AuthCore.** Rate-limit `/2fa/verify` and `/2fa/recovery`: `callbacks.onFailedLogin` fires with `INVALID_TWO_FACTOR_CODE`.
 - **No `email_verified` check at enrollment** — if a user can sign in, they can enroll. Apps that need stricter onboarding (e.g. mandatory 2FA before first login) can add their own guard.
 
 ## Error codes
 
 | Code | HTTP | Cause |
 |------|------|-------|
+| `TWO_FACTOR_ALREADY_ENABLED` | 409 | `setupTwoFactor` called while 2FA is on |
 | `TWO_FACTOR_NOT_SET_UP` | 400 | `enableTwoFactor` called before `setupTwoFactor` |
 | `INVALID_TWO_FACTOR_CODE` | 400 / 401 | TOTP code doesn't match (during enable OR verify) |
 | `INVALID_RECOVERY_CODE` | 401 | Recovery code is unknown, expired, or doesn't belong to the challenged user |
@@ -176,6 +182,6 @@ Recovery codes are single-use. After consumption the matching token row is delet
 
 ## Not yet implemented
 
-- WebAuthn / passkeys (RFC FIDO2). Likely a v1.1 feature.
+- WebAuthn / passkeys.
 - SMS-based 2FA. Intentionally omitted — SMS 2FA has known weaknesses (SIM swap, SS7) and the industry has moved away from it.
 - Backup-codes-as-grid printouts. The current `xxxx-xxxx-xxxx` format renders well in plain text; a print-friendly UI is the responsibility of the app.

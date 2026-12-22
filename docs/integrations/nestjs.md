@@ -40,6 +40,21 @@ export class AppModule {}
 
 This registers all auth routes under `/auth` and makes guards available globally.
 
+## Injecting providers into the config
+
+Use `AuthModule.registerAsync()` when the config depends on other NestJS providers, such as a `PrismaService` or `ConfigService`. The factory can be async and returns the same options as `register()`:
+
+```ts
+AuthModule.registerAsync({
+  imports: [PrismaModule, ConfigModule], // modules exporting the injected providers
+  inject: [PrismaService, ConfigService],
+  useFactory: (prisma: PrismaService, config: ConfigService) => ({
+    db: prismaAdapter(prisma),
+    session: { strategy: 'jwt', secret: config.getOrThrow<string>('AUTH_SECRET') },
+  }),
+})
+```
+
 ## Protecting Routes
 
 Use `AuthGuard` on any controller or route handler. The authenticated user is injected with `@CurrentUser()`:
@@ -110,21 +125,7 @@ export class PublicController {
 
 ## Cookie Mode
 
-Set `useCookies: true` and register `cookie-parser` middleware in `main.ts`. NestJS cookie support requires `@nestjs/platform-express` (the default).
-
-```ts
-// main.ts
-import { NestFactory } from '@nestjs/core'
-import cookieParser from 'cookie-parser'
-import { AppModule } from './app.module'
-
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule)
-  app.use(cookieParser())
-  await app.listen(3000)
-}
-bootstrap()
-```
+Set `useCookies: true`. No `cookie-parser` is needed: AuthCore reads its own cookies.
 
 ```ts
 // app.module.ts
@@ -170,10 +171,17 @@ All options from [`@authcore/core` configuration](/configuration) are accepted, 
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `baseUrl` | `string` | `''` | Base URL used to build links in auth emails |
+| `baseUrl` | `string` | `''` | Public URL of the app, used for email links and OAuth redirect URIs |
 | `useCookies` | `boolean` | `false` | Set/clear an httpOnly cookie on register/login/logout/accept-invitation instead of returning the token in the response body |
+| `pages` | `object` | | Pages opened by email links. See [HTTP options](/configuration#http-options) |
+| `oauthSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful OAuth callback. In api mode the callback returns JSON unless this is set, in which case it redirects with `#token=…&refreshToken=…` |
+| `magicLinkSuccessRedirect` | `string` | `'/'` in cookie mode | Where to redirect after a successful magic-link sign-in. Same api-mode behavior as `oauthSuccessRedirect` |
 
 Cookie name is read from `session.cookieName` (default `'authcore_token'`). See the [Configuration reference](/configuration) for the full session shape.
+
+### `AuthModule.registerAsync({ imports?, inject?, useFactory })`
+
+Same as `register()`, with the options returned by `useFactory`. `inject` lists the providers passed to the factory, and `imports` the modules that export them.
 
 ### Guards
 
@@ -202,6 +210,7 @@ All routes are mounted under `/auth` by default:
 | POST | `/auth/logout` | — | Invalidate the session |
 | GET | `/auth/me` | — | Return the current user |
 | POST | `/auth/verify-email` | `{ token }` | Verify email address |
+| POST | `/auth/resend-verification` | `{ email }` | Send a new verification email (always 200) |
 | POST | `/auth/forgot-password` | `{ email }` | Send password reset email (always 200) |
 | POST | `/auth/reset-password` | `{ token, password }` | Reset password |
 | POST | `/auth/invite` | `{ email, role? }` | Send an invitation |
@@ -209,20 +218,22 @@ All routes are mounted under `/auth` by default:
 | POST | `/auth/refresh` | `{ refreshToken }` (or cookie) | Rotate the refresh token; returns new `{ user, token, refreshToken }` |
 | POST | `/auth/revoke` | `{ refreshToken }` (or cookie) | Revoke a refresh token (idempotent) |
 
-## Refresh Tokens (0.10+)
+POST routes answer 200, except `/auth/register` (201). `AuthModule` works behind `app.setGlobalPrefix()` and with a global `AuthGuard`: its own routes are marked `@Public()`.
+
+The 2FA, magic-link and OAuth routes are listed in the [Configuration reference](/configuration#auth-routes).
+
+## Refresh Tokens
 
 `register`, `login`, `acceptInvitation`, and `refresh` all return `{ user, token, refreshToken }` in api mode (or set httpOnly cookies in cookie mode). Configure with `session.refreshExpiresIn` (default `'30d'`). See [Refresh Tokens](/security/refresh-tokens).
 
-## CSRF (0.10+, cookie mode)
+## CSRF (cookie mode)
 
 Set `session.csrf: true` and bind `CsrfGuard` globally in `main.ts`:
 
 ```ts
-import cookieParser from 'cookie-parser'
 import { CsrfGuard } from '@authcore/nestjs'
 
 const app = await NestFactory.create(AppModule)
-app.use(cookieParser())
 app.useGlobalGuards(app.get(CsrfGuard))
 ```
 
