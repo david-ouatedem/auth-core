@@ -1,6 +1,6 @@
 {
   "name": "@authcore/react",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "React auth SDK for AuthCore: AuthProvider, useAuth, ProtectedRoute, useRole",
   "author": "David Ouatedem",
   "repository": {

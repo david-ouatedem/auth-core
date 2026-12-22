@@ -1,6 +1,6 @@
 {
   "name": "@authcore/nestjs",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "NestJS authentication module with AuthGuard, RolesGuard and decorators: JWT, refresh tokens, email verification, password reset, OAuth and 2FA (AuthCore)",
   "type": "module",
   "main": "./dist/cjs/index.js",
