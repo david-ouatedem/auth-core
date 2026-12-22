@@ -8,6 +8,17 @@ import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname ?? path.dirname(new URL(import.meta.url).pathname), '..')
 const dir = mkdtempSync(path.join(tmpdir(), 'authcore-smoke-'))
+
+// A hard-coded version stops matching the lockfile as soon as a release bumps it, which breaks publishing.
+for (const name of readdirSync(path.join(root, 'packages'))) {
+  const { dependencies, devDependencies } = JSON.parse(readFileSync(path.join(root, 'packages', name, 'package.json'), 'utf8'))
+  for (const [dependency, range] of Object.entries({ ...dependencies, ...devDependencies })) {
+    if (dependency.startsWith('@authcore/') && !range.startsWith('workspace:')) {
+      throw new Error(`packages/${name}: ${dependency} must use the workspace: protocol, not ${range}`)
+    }
+  }
+}
+
 const run = (command, args, cwd = dir) => execFileSync(command, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'] })
 
 try {
