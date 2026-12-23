@@ -19,9 +19,9 @@ For production deployments:
 
 ## Known Past Issues
 
-- **Authentication hardening (fixed in 1.0.0).** All 0.x releases have weaknesses in two-factor authentication, magic links, OAuth account linking, invitations and password reset. Upgrade to 1.0; see the [migration guide](docs/migration/0.x-to-1.0.md). After upgrading an app that used invitations, review the accounts that hold a privileged role.
+- **Authentication hardening (fixed in 1.0.0).** All 0.x releases have weaknesses in two-factor authentication, magic links, OAuth account linking, invitations and password reset. Upgrade to 1.0; see the [migration guide](docs/migration/0.x-to-1.0.md). After upgrading an app that used invitations, review the accounts that hold a privileged role. Advisory: [GHSA-6pqc-2rjf-2mcj](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-6pqc-2rjf-2mcj).
 
-- **`AUTH_SECRET` leak in password reset emails (fixed in 0.9.0).** Releases 0.5.0 through 0.8.x that enabled the `passwordReset` feature embedded the JWT signing secret in the outbound reset-email URL. Email providers, inbox archives, and SIEM logs of affected deployments may have captured the secret. If you ran any affected version with `passwordReset` enabled:
+- **`AUTH_SECRET` leak in password reset emails (fixed in 0.12.0).** npm releases 0.5.0 through 0.7.0 that enabled the `passwordReset` feature embedded the JWT signing secret in the outbound reset-email URL. Email providers, inbox archives, and SIEM logs of affected deployments may have captured the secret. Advisory: [GHSA-m5hq-hj6p-333p](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-m5hq-hj6p-333p). If you ran any affected version with `passwordReset` enabled:
   1. **Rotate `AUTH_SECRET` immediately.** Any JWT minted with the old secret should be considered compromised.
   2. Force-logout existing sessions by deploying with the new secret (JWTs signed with the old secret will be rejected).
   3. Audit mail-provider logs for the leaked secret value and request log purges where possible.

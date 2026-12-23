@@ -412,7 +412,7 @@ See the [`@authcore/core` README](packages/core) for the adapter interfaces.
 - Password reset tokens expire in 1 hour, email verification in 24 hours, invitation tokens in 48 hours
 - Forgot password always returns 200 (prevents email enumeration)
 - All inputs validated with Zod
-- Reset/verify/invite URLs are built by framework adapters from `baseUrl + paths.*`; the JWT signing secret never appears in outbound emails (see `CHANGELOG.md` 0.9 security entry for the affected-versions advisory)
+- Reset/verify/invite URLs are built by framework adapters from `baseUrl + paths.*`; the JWT signing secret never appears in outbound emails (npm releases 0.5.0 to 0.7.0 did leak it: see the [advisory](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-m5hq-hj6p-333p))
 
 ## Development
 
