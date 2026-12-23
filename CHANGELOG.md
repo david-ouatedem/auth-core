@@ -91,6 +91,8 @@ Production-readiness pass 1. Three opt-in features layered on top of 0.9; no bre
 
 ## [0.9.0] - 2026-05-22
 
+> Not published to npm. On npm, the `AUTH_SECRET` leak below affects 0.5.0 to 0.7.0 and is fixed in 0.12.0: see [GHSA-m5hq-hj6p-333p](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-m5hq-hj6p-333p).
+
 ### Security
 
 - **`forgotPassword` no longer leaks `AUTH_SECRET` into reset emails.** Affected: every release that enabled the `passwordReset` feature since 0.5.0. The old code did `resetUrl: \`${session.secret}/reset-password\`` with a misleading "overridden by framework adapter" comment that no adapter actually honored — outbound emails contained the JWT signing secret in plain text. **Strongly recommend rotating `AUTH_SECRET` for any deployment that ran 0.5.x–0.8.x with `passwordReset` enabled.** Any JWTs minted with the leaked secret should be considered compromised.

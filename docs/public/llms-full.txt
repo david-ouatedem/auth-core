@@ -2227,7 +2227,7 @@ Indexed roughly by attack vector. File paths point at the implementation if you 
 |---|---|
 | **Email enumeration via `/forgot-password`** | Always returns 200, regardless of whether the email exists. Email-send errors are caught and swallowed. |
 | **Email enumeration via `/register`** | Returns 409 on duplicate email. This is a deliberate UX choice — the alternative (200 with "check your email") confuses users who genuinely forgot they have an account. Apps that prefer enumeration-safe signup can catch the 409 client-side and show a generic message. |
-| **Secret leak in email body (CVE-class)** | Reset / verify / invite / magic-link URLs are built from `baseUrl + paths.*` supplied by the framework adapter. `auth.forgotPassword` throws `MISSING_URL` (500) if a direct caller forgets to supply one. Was the cause of an `AUTH_SECRET` leak in 0.5.0–0.8.x; fixed in 0.9.0. **Apps that ran 0.5–0.8 with passwordReset enabled must rotate AUTH_SECRET.** |
+| **Secret leak in email body (CVE-class)** | Reset / verify / invite / magic-link URLs are built from `baseUrl + paths.*` supplied by the framework adapter. `auth.forgotPassword` throws `MISSING_URL` (500) if a direct caller forgets to supply one. Was the cause of an `AUTH_SECRET` leak in 0.5.0 to 0.7.0; fixed in 0.12.0 ([advisory](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-m5hq-hj6p-333p)). **Apps that ran 0.5.0 to 0.7.0 with passwordReset enabled must rotate AUTH_SECRET.** |
 | **Email verification bypass via cross-link** | Verify-email tokens are not magic-link tokens — they have `type: 'EMAIL_VERIFICATION'` and `findToken` filters by type. A token of one type cannot be redeemed as another. |
 | **Invitation as account takeover** | Invitations create the user; `acceptInvitation` sets the password. The invite link is the only way to claim that account. Treated as a 48-hour single-use token. |
 | **Privilege escalation via invitation** | An inviter can only grant `rbac.defaultRole` or their own role, unless `rbac.canInvite` says otherwise. |
@@ -3757,19 +3757,19 @@ type PublicUser = Omit<User, 'passwordHash' | 'twoFactorSecret'>
 
 ## `auth.forgotPassword` requires `resetUrl` (direct core callers) {#forgotpassword-resety}
 
-Was breaking in 0.9. Re-listed here because it's the most common gotcha for people upgrading from <0.9:
+Changed in 0.9, which was never published to npm, so you meet it when upgrading from 0.7.0 or earlier:
 
 ```ts
-// Before 0.9 — implicit URL, leaked AUTH_SECRET into emails
+// 0.7.0 and earlier — implicit URL, leaked AUTH_SECRET into emails
 await auth.forgotPassword({ email })
 
-// 0.9 onwards — explicit URL required
+// 0.12.0 onwards — explicit URL required
 await auth.forgotPassword({ email }, { resetUrl: `${baseUrl}/reset-password` })
 ```
 
-Framework adapter users aren't affected — every adapter supplies the URL automatically.
+Framework adapter users don't need to change any code — every adapter supplies the URL automatically.
 
-If you ran 0.5–0.8 with `passwordReset` enabled in production: **rotate `AUTH_SECRET` immediately**. Old reset emails contained the JWT signing secret in plaintext. See `SECURITY.md` "Known Past Issues".
+If you ran 0.5.0 to 0.7.0 with `passwordReset` enabled in production: **rotate `AUTH_SECRET` immediately**. Old reset emails contained the JWT signing secret in plaintext. This includes apps that use a framework adapter. See the advisory [GHSA-m5hq-hj6p-333p](https://github.com/david-ouatedem/auth-core/security/advisories/GHSA-m5hq-hj6p-333p).
 
 ## Coming from Lucia {#coming-from-lucia}
 
@@ -3818,6 +3818,8 @@ You're moving from a hosted service to self-hosted. Things to plan for:
 The break-even is usually around 1,000 MAU. Below that, hosted services are still cheaper than your time.
 
 ## Version cheat sheet
+
+0.9, 0.10 and 0.11 were not published to npm: their changes first shipped there in 0.12.0.
 
 | Version | Highlights | Breaking? |
 |---|---|---|
